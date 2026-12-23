@@ -1,0 +1,30 @@
+appId: com.example.dsh-web-desktop-base
+productName: dsh-web-desktop-base
+directories:
+  output: dist
+  buildResources: assets
+asar: true
+files:
+  - src/**/*
+  - package.json
+  - '!**/node_modules/**'
+extraResources:
+  - from: build/runtime
+    to: runtime
+    filter:
+      - '**/*'
+  - from: assets/logo.png
+    to: assets/logo.png
+mac:
+  category: public.app-category.productivity
+  icon: assets/logo.png
+  target:
+    - dmg
+    - zip
+win:
+  icon: assets/logo.png
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

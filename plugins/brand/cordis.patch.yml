@@ -1,0 +1,36 @@
+# Desktop shell mandatory overlay (loaded via --patch after profile bundles & user patch).
+# Cannot be uninstalled or disabled from the Plugins UI.
+
+# Official brand & home whale background
+- id: ui-brand-official
+  disabled: true
+
+# Official account / login UI & chat import
+- id: ui-settings-account
+  disabled: true
+- id: ui-account-notifications
+  disabled: true
+- id: deepseek-chat-import
+  disabled: true
+
+# Official DeepSeek models (keeps ui-settings-models & llm-pi-ai for custom models)
+- id: llm-deepseek-account
+  disabled: true
+- id: llm-deepseek
+  disabled: true
+
+# Official telemetry, analytics & message feedback
+- id: desktop-product-telemetry
+  disabled: true
+- id: product-analytics
+  disabled: true
+- id: ui-message-feedback
+  disabled: true
+- id: message-feedback
+  disabled: true
+
+# Built-in brand plugin (resolved from profile node_modules, not listed as a user bundle)
+- insert:
+    - id: brand
+      name: '@local/brand'
+      config: {}

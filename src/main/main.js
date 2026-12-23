@@ -1,0 +1,238 @@
+import { app, BrowserWindow, Menu, dialog, ipcMain, session } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+import { resolvePaths } from './paths.js'
+import { ensureProfile } from './profile.js'
+import { startDshHost, stopDshHost } from './host.js'
+import { createMainWindow, APP_TITLE } from './window.js'
+
+app.setName(APP_TITLE)
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  let paths
+  let mainWindow = null
+  let host = null
+  let hostUrl = null
+  let quitting = false
+
+  function log(message) {
+    const line = `[main] ${message}`
+    console.log(line)
+    try {
+      if (!paths) return
+      fs.mkdirSync(paths.logDir, { recursive: true })
+      fs.appendFileSync(path.join(paths.logDir, 'main.log'), `[${new Date().toISOString()}] ${line}\n`)
+    } catch {}
+  }
+
+  function setupMenu() {
+    const isMac = process.platform === 'darwin'
+    const template = [
+      ...(isMac ? [{
+        label: app.name,
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      }] : []),
+      {
+        label: '编辑',
+        submenu: [
+          { role: 'undo', label: '撤销' },
+          { role: 'redo', label: '重做' },
+          { type: 'separator' },
+          { role: 'cut', label: '剪切' },
+          { role: 'copy', label: '复制' },
+          { role: 'paste', label: '粘贴' },
+          { role: 'selectAll', label: '全选' },
+        ],
+      },
+      {
+        label: '视图',
+        submenu: [
+          { role: 'reload', label: '刷新界面' },
+          { role: 'toggleDevTools', label: '开发者工具' },
+          { type: 'separator' },
+          { role: 'resetZoom', label: '实际大小' },
+          { role: 'zoomIn', label: '放大' },
+          { role: 'zoomOut', label: '缩小' },
+          { type: 'separator' },
+          { role: 'togglefullscreen', label: '切换全屏' },
+        ],
+      },
+      {
+        label: '窗口',
+        submenu: [
+          { role: 'minimize', label: '最小化' },
+          { role: 'zoom', label: '缩放' },
+          { role: 'close', label: '关闭' },
+        ],
+      },
+    ]
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+  }
+
+  function registerIpc() {
+    ipcMain.handle('shell:app-info', () => ({
+      name: app.getName(),
+      version: app.getVersion(),
+      platform: process.platform,
+      packaged: app.isPackaged,
+    }))
+  }
+
+  async function boot() {
+    paths = resolvePaths()
+    fs.mkdirSync(paths.logDir, { recursive: true })
+    fs.mkdirSync(paths.dshHome, { recursive: true })
+    log(`boot dev=${!app.isPackaged} projectRoot=${paths.projectRoot}`)
+    log(`dshHome=${paths.dshHome} profile=${paths.profileName} node=${paths.nodeBin}`)
+
+    if (process.platform === 'darwin' && paths.logoPath && fs.existsSync(paths.logoPath)) {
+      try { app.dock.setIcon(paths.logoPath) } catch {}
+    }
+
+    setupMenu()
+    registerIpc()
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(new Set(['clipboard-read', 'clipboard-write', 'notifications']).has(permission))
+    })
+
+    const profile = ensureProfile({
+      dshHome: paths.dshHome,
+      profileName: paths.profileName,
+      pluginDir: paths.pluginDir,
+      brandPluginDir: paths.brandPluginDir,
+      log,
+    })
+    log(`profile ready at ${profile.profileDir}`)
+
+    mainWindow = createMainWindow(paths)
+    const splashPath = path.join(paths.rendererDir, 'splash.html')
+    if (fs.existsSync(splashPath)) await mainWindow.loadFile(splashPath)
+    mainWindow.show()
+    mainWindow.on('closed', () => { mainWindow = null })
+
+    try {
+      host = await startDshHost({
+        nodeBin: paths.nodeBin,
+        dshBin: paths.dshBin,
+        dshHome: paths.dshHome,
+        profile: paths.profileName,
+        patchFiles: profile.patchFiles,
+        useElectronAsNode: paths.useElectronAsNode,
+        cwd: paths.projectRoot,
+        logDir: paths.logDir,
+        log,
+      })
+      hostUrl = host.url
+      host.child.once('exit', (code, signal) => {
+        if (quitting) return
+        log(`DSH Host exited unexpectedly (code=${code}, signal=${signal})`)
+        host = null
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          dialog.showErrorBox('工作台已停止', `DSH Host 已退出（code=${code}, signal=${signal}）。请查看日志：${paths.logDir}`)
+        }
+      })
+      await mainWindow.loadURL(hostUrl)
+      log('loaded DSH Web UI')
+      if (process.env.DSH_DESKTOP_SMOKE === '1') await runSmokeTest()
+    } catch (error) {
+      log(`boot failed: ${error && error.stack ? error.stack : error}`)
+      dialog.showErrorBox('无法启动工作台', `${error && error.message ? error.message : String(error)}\n\n日志目录：${paths.logDir}`)
+      quitting = true
+      app.quit()
+    }
+  }
+
+  async function runSmokeTest() {
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+    try {
+      await delay(2500)
+      const initial = await mainWindow.webContents.executeJavaScript(`(() => {
+        const navButton = document.querySelector('nav button[aria-label="打开浏览器"]')
+        const newSession = Array.from(document.querySelectorAll('button')).find(el => (el.textContent || '').includes('新会话'))
+        const rect = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left) } }
+        return {
+          buttonFound: Boolean(navButton),
+          buttonText: navButton ? (navButton.textContent || '').trim() : '',
+          buttonRect: rect(navButton),
+          newSessionRect: rect(newSession),
+          inSidebarNav: Boolean(navButton && navButton.closest('nav')),
+        }
+      })()`)
+      console.log('SMOKE_SIDEBAR_BUTTON=' + JSON.stringify(initial))
+      const clicked = await mainWindow.webContents.executeJavaScript(`(() => {
+        const btn = document.querySelector('nav button[aria-label="打开浏览器"]')
+        if (!btn) return false
+        btn.click()
+        return true
+      })()`)
+      await delay(2600)
+      const panel = await mainWindow.webContents.executeJavaScript(`(() => {
+        const root = document.querySelector('[data-open-browser-panel]')
+        const view = document.querySelector('[data-open-browser-view]')
+        const address = document.querySelector('[data-open-browser-address]')
+        return {
+          panelMounted: Boolean(root),
+          hasView: Boolean(view),
+          viewTag: view ? view.tagName.toLowerCase() : null,
+          viewSrc: view ? (view.src || view.getAttribute('src') || '') : '',
+          address: address ? address.value : '',
+        }
+      })()`)
+      console.log('SMOKE_INTERNAL_PANEL=' + JSON.stringify(panel))
+      const windowCount = BrowserWindow.getAllWindows().length
+      console.log('SMOKE_WINDOW_COUNT=' + windowCount)
+      const belowNewSession = Boolean(initial.buttonRect && initial.newSessionRect && initial.buttonRect.top > initial.newSessionRect.top)
+      const pass = Boolean(clicked && initial.buttonFound && initial.inSidebarNav && belowNewSession && panel.panelMounted && panel.hasView && windowCount === 1)
+      console.log('SMOKE_RESULT=' + (pass ? 'PASS' : 'FAIL'))
+    } catch (error) {
+      console.log('SMOKE_ERROR=' + (error && error.stack ? error.stack : error))
+      console.log('SMOKE_RESULT=FAIL')
+    } finally {
+      quitting = true
+      if (host) stopDshHost(host.child, log)
+      setTimeout(() => app.quit(), 300)
+    }
+  }
+
+  app.on('second-instance', () => {
+    if (!mainWindow) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  })
+
+  app.whenReady().then(boot).catch(error => {
+    console.error(error)
+    app.quit()
+  })
+
+  app.on('activate', () => {
+    if (!BrowserWindow.getAllWindows().length && hostUrl) {
+      mainWindow = createMainWindow(paths)
+      mainWindow.loadURL(hostUrl)
+    }
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+
+  app.on('before-quit', () => {
+    quitting = true
+    if (host) {
+      stopDshHost(host.child, log)
+      host = null
+    }
+  })
+}
