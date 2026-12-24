@@ -49,15 +49,27 @@ html[data-local-frameless="darwin"] div:has(> [data-window-drag] .local-brand-ma
   padding-top: 38px !important;
   box-sizing: border-box;
 }
-html[data-local-frameless] .local-brand-dragbar {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 36px;
-  z-index: 5;
+/* Use DSH header rows ([data-window-drag]) instead of a full-width fixed overlay:
+ * in Electron, -webkit-app-region is geometric and ignores pointer-events: none. */
+html[data-local-frameless="darwin"] [data-window-drag] {
   -webkit-app-region: drag;
-  pointer-events: none;
+}
+html[data-local-frameless="darwin"] [data-window-drag-recall],
+html[data-local-frameless="darwin"] [data-window-drag-exclude],
+html[data-local-frameless="darwin"] body > :not(#root),
+html[data-local-frameless="darwin"] body > [data-document-portal] > * {
+  -webkit-app-region: no-drag;
+}
+html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag-controls]) :is(
+  button, a, input, select, textarea, summary,
+  [contenteditable="true"], [tabindex],
+  [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"],
+  [role="button"], [role="link"], [role="tab"],
+  [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"],
+  [role="option"], [role="checkbox"], [role="radio"], [role="switch"],
+  [role="slider"], [role="combobox"], [role="textbox"]
+):where(:not([data-window-drag-exclude] *)) {
+  -webkit-app-region: no-drag;
 }
 .lb-settings-page {
   display: flex;
@@ -245,18 +257,12 @@ div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-n
 
       const isElectron = /Electron/i.test(navigator.userAgent || '')
       const isMac = /Macintosh|Mac OS X/i.test(navigator.userAgent || '')
-      let dragBar = null
       if (isElectron && isMac) {
         document.documentElement.dataset.localFrameless = 'darwin'
-        dragBar = document.createElement('div')
-        dragBar.className = 'local-brand-dragbar'
-        dragBar.setAttribute('aria-hidden', 'true')
-        document.body.appendChild(dragBar)
       }
 
       return () => {
         style.remove()
-        if (dragBar) dragBar.remove()
         delete document.documentElement.dataset.localFrameless
       }
     }
