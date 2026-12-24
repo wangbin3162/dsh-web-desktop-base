@@ -73,7 +73,10 @@ const CORDIS_YML = `# dsh profile root — an empty entry list. The tree is comp
 const CORDIS_PATCH_YML = `# Your patch layer for this dsh profile, applied after every bundle layer:
 # a top-level YAML array of loader patch entries (id-targeted config
 # overrides, disables, and insert lists; !!js expressions allowed).
-[]
+- id: ui-chat
+  name: "@deepseek-ai/dsh-client-ui-chat"
+  config:
+    transcriptView: standard
 `
 
 function linkPlugin(profileDir, packageName, folderName, pluginDir, log = () => {}) {

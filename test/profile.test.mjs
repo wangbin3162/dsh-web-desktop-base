@@ -41,6 +41,21 @@ test('ensureProfile defaults brand-ui.patch.yml to enabled and persists toggles'
     assert.match(defaultPatch, /id: ui-schedule\n\s+disabled: false/)
     assert.match(defaultPatch, /id: ui-plugin-manager\n\s+disabled: false/)
 
+    const userPatchPath = path.join(res.profileDir, 'cordis.patch.yml')
+    const seededUserPatch = fs.readFileSync(userPatchPath, 'utf8')
+    assert.match(seededUserPatch, /id: ui-chat\n\s+name: "@deepseek-ai\/dsh-client-ui-chat"\n\s+config:\n\s+transcriptView: standard/)
+
+    // Re-running ensureProfile must not overwrite user choices in cordis.patch.yml.
+    const customUserPatch = seededUserPatch.replace('transcriptView: standard', 'transcriptView: detailed')
+    fs.writeFileSync(userPatchPath, customUserPatch, 'utf8')
+    ensureProfile({
+      dshHome,
+      profileName: 'dsh-desktop',
+      pluginDir,
+      brandPluginDir,
+    })
+    assert.equal(fs.readFileSync(userPatchPath, 'utf8'), customUserPatch)
+
     const updated = writeBrandSettings(dshHome, {
       showAgentPresets: false,
       showSchedules: false,
