@@ -150,6 +150,17 @@ function packageUsesSrcAtRuntime(pkgDir) {
       if (val && typeof val === 'object' && usesSrc(val.default)) return true
     }
   }
+  // Guard against packages (e.g. koffi, protobufjs, restructure) whose root JS entry points
+  // import or require from ./src/ even though package.json only lists ./index.js.
+  try {
+    for (const entry of fs.readdirSync(pkgDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(m?js|cjs)$/i.test(entry.name)) continue
+      const content = fs.readFileSync(path.join(pkgDir, entry.name), 'utf8')
+      if (/["'](\.\/)?src\//.test(content)) return true
+    }
+  } catch {
+    return true
+  }
   return false
 }
 
@@ -162,7 +173,9 @@ function pruneRuntimeFiles(nmDir) {
   const dropFileRe = /(\.map|\.d\.ts|\.d\.mts|\.d\.cts|\.tsbuildinfo)$/i
   const dropDocRe = /^(README|CHANGELOG|HISTORY|LICENSE)(\..+)?$/i
 
-  // First remove unused src/ dirs inside packages that ship lib/ or dist/ and do not reference src/ at runtime.
+  // Only prune unused src/ dirs inside @deepseek-ai/* packages that ship compiled lib/ or dist/
+  // and do not reference src/ at runtime. Third-party packages (e.g. koffi, protobufjs, restructure)
+  // may ship runtime JS under src/ even when lib/ or dist/ also exists.
   const maybePrunePackageSrc = (pkgDir) => {
     const srcDir = path.join(pkgDir, 'src')
     if (!fs.existsSync(srcDir)) return
@@ -174,14 +187,10 @@ function pruneRuntimeFiles(nmDir) {
   }
 
   for (const entry of fs.readdirSync(nmDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
+    if (!entry.isDirectory() || entry.name !== '@deepseek-ai') continue
     const full = path.join(nmDir, entry.name)
-    if (entry.name.startsWith('@')) {
-      for (const scoped of fs.readdirSync(full, { withFileTypes: true })) {
-        if (scoped.isDirectory()) maybePrunePackageSrc(path.join(full, scoped.name))
-      }
-    } else {
-      maybePrunePackageSrc(full)
+    for (const scoped of fs.readdirSync(full, { withFileTypes: true })) {
+      if (scoped.isDirectory()) maybePrunePackageSrc(path.join(full, scoped.name))
     }
   }
 
