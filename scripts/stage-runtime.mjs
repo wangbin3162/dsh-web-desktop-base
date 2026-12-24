@@ -81,6 +81,37 @@ if (skipInstall) {
   }
 }
 
+// 3b. Prune heavy optional native binaries (office preview & local speech-to-text)
+//     unless DSH_KEEP_OPTIONAL_NATIVES=1 is set. Safe for both macOS and Windows builds
+//     because the JS wrapper packages remain installed and these binaries are optionalDependencies.
+if (process.env.DSH_KEEP_OPTIONAL_NATIVES !== '1') {
+  const optionalNativePkgs = [
+    '@deepseek-ai/libreoffice-kit-darwin-arm64',
+    '@deepseek-ai/libreoffice-kit-darwin-x64',
+    '@deepseek-ai/libreoffice-kit-linux-arm64-glibc',
+    '@deepseek-ai/libreoffice-kit-linux-x64-glibc',
+    '@deepseek-ai/libreoffice-kit-win32-arm64',
+    '@deepseek-ai/libreoffice-kit-win32-x64',
+    'sherpa-onnx-darwin-arm64',
+    'sherpa-onnx-darwin-x64',
+    'sherpa-onnx-linux-arm64',
+    'sherpa-onnx-linux-x64',
+    'sherpa-onnx-win-x64',
+    'sherpa-onnx-win-ia32',
+  ]
+  const nmDir = path.join(dshDir, 'node_modules')
+  let pruned = 0
+  for (const pkgName of optionalNativePkgs) {
+    const target = path.join(nmDir, ...pkgName.split('/'))
+    if (fs.existsSync(target)) {
+      fs.rmSync(target, { recursive: true, force: true })
+      pruned += 1
+      console.log(`[stage-runtime] pruned optional native package ${pkgName}`)
+    }
+  }
+  console.log(`[stage-runtime] optional native pruning done (${pruned} removed; set DSH_KEEP_OPTIONAL_NATIVES=1 to keep)`)
+}
+
 // 4. Copy electron-updater and its small pure-JS transitive deps into build/runtime/updater/node_modules
 //    so the packaged shell can load it even though app.asar excludes node_modules.
 {
