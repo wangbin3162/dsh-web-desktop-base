@@ -13,15 +13,16 @@
     "build:dir": "pnpm stage:runtime && electron-builder --dir",
     "build:mac": "pnpm stage:runtime && electron-builder --mac",
     "build:win": "pnpm stage:runtime && electron-builder --win",
-    "check": "node --check src/main/main.js && node --check src/main/paths.js && node --check src/main/profile.js && node --check src/main/host.js && node --check src/main/window.js && node --check scripts/dev.mjs && node --check scripts/stage-runtime.mjs && node --check plugins/open-browser/index.js && node --check plugins/open-browser/client.js && node --check plugins/brand/index.js && node --check plugins/brand/client.js",
+    "check": "node --check src/main/main.js && node --check src/main/paths.js && node --check src/main/profile.js && node --check src/main/updater.js && node --check src/main/host.js && node --check src/main/window.js && node --check scripts/dev.mjs && node --check scripts/stage-runtime.mjs && node --check plugins/open-browser/index.js && node --check plugins/open-browser/client.js && node --check plugins/brand/index.js && node --check plugins/brand/client.js",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-web-app": "0.3.0-rc.4"
+    "@deepseek-ai/dsh-web-app": "0.3.0-rc.4",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
-    "electron": "^37.0.0",
+    "electron": "44.11.5",
     "electron-builder": "^26.0.12"
   }
 }

@@ -44,9 +44,9 @@ window.__ModuleLoader__.load({
 html[data-local-frameless="darwin"] body {
   --dsh-frame-top-clearance: 38px;
 }
-html[data-local-frameless="darwin"] [data-sidebar-root],
-html[data-local-frameless="darwin"] aside {
-  padding-top: 28px;
+html[data-local-frameless="darwin"] div:has(> [data-window-drag] [data-sidebar-toggle]),
+html[data-local-frameless="darwin"] div:has(> [data-window-drag] .local-brand-mark) {
+  padding-top: 38px !important;
   box-sizing: border-box;
 }
 html[data-local-frameless] .local-brand-dragbar {
@@ -54,10 +54,122 @@ html[data-local-frameless] .local-brand-dragbar {
   top: 0;
   left: 0;
   right: 0;
-  height: 28px;
+  height: 36px;
   z-index: 5;
   -webkit-app-region: drag;
   pointer-events: none;
+}
+.lb-settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 720px;
+}
+.lb-settings-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--dsw-alias-label-primary, #1f2937);
+}
+.lb-set-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lb-set-group-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+}
+.lb-set-card {
+  border: 1px solid var(--dsw-alias-border-l1, #e5e7eb);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  overflow: hidden;
+}
+.lb-set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+.lb-set-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.lb-set-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary, #1f2937);
+}
+.lb-set-desc {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+  word-break: break-word;
+}
+.lb-set-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.lb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, #d1d5db);
+  background: var(--dsw-alias-bg-base, #fff);
+  color: var(--dsw-alias-label-primary, #1f2937);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lb-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.lb-btn-primary {
+  border-color: transparent;
+  background: var(--dsw-alias-button-info-fill, #2563eb);
+  color: #fff;
+}
+.lb-progress-wrap {
+  margin-top: 6px;
+  height: 6px;
+  width: 100%;
+  max-width: 320px;
+  border-radius: 999px;
+  background: var(--dsw-alias-border-l1, #e5e7eb);
+  overflow: hidden;
+}
+.lb-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dsw-alias-button-info-fill, #2563eb);
+  transition: width 150ms linear;
+}
+.lb-error-banner {
+  margin: 0 16px 14px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--dsw-alias-state-error-primary, #dc2626);
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  word-break: break-word;
 }
 `
       document.head.appendChild(style)
@@ -110,6 +222,194 @@ html[data-local-frameless] .local-brand-dragbar {
       })
     }
 
+    function DesktopUpdateIcon({ size = 16 }) {
+      return h('svg', {
+        viewBox: '0 0 24 24',
+        width: size,
+        height: size,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.75,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      },
+        h('rect', { x: 3, y: 4, width: 18, height: 12, rx: 2 }),
+        h('path', { d: 'M8 20h8' }),
+        h('path', { d: 'M12 16v4' }),
+      )
+    }
+
+    function DesktopUpdateSection() {
+      const { useState, useEffect } = React
+      const [shellInfo, setShellInfo] = useState(null)
+      const [desktopUpdate, setDesktopUpdate] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [actionError, setActionError] = useState('')
+
+      useEffect(() => {
+        const shell = typeof window !== 'undefined' ? window.desktopShell : null
+        if (!shell) return undefined
+        if (typeof shell.getAppInfo === 'function') {
+          void shell.getAppInfo().then(info => setShellInfo(info || null)).catch(() => {})
+        }
+        if (typeof shell.getDesktopUpdateStatus === 'function') {
+          void shell.getDesktopUpdateStatus().then(st => { if (st) setDesktopUpdate(st) }).catch(() => {})
+        }
+        if (typeof shell.onDesktopUpdateStatus === 'function') {
+          return shell.onDesktopUpdateStatus(st => {
+            if (st) setDesktopUpdate(st)
+            if (st && st.status !== 'checking' && st.status !== 'downloading') setBusy(false)
+          })
+        }
+        return undefined
+      }, [])
+
+      const shell = typeof window !== 'undefined' ? window.desktopShell : null
+      const isDmgMode = desktopUpdate?.installMode === 'dmg' || shellInfo?.platform === 'darwin'
+      const platformLabel = shellInfo?.platform === 'darwin'
+        ? 'macOS'
+        : shellInfo?.platform === 'win32'
+          ? 'Windows'
+          : (shellInfo?.platform || '')
+      const versionText = shellInfo?.version ? `v${shellInfo.version}` : '—'
+
+      const runCheck = async () => {
+        if (!shell || typeof shell.checkDesktopUpdate !== 'function' || busy) return
+        setBusy(true)
+        setActionError('')
+        try {
+          const st = await shell.checkDesktopUpdate()
+          if (st) setDesktopUpdate(st)
+        } catch (err) {
+          setActionError(err?.message || String(err))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const runDownload = async () => {
+        if (!shell || typeof shell.downloadDesktopUpdate !== 'function' || busy) return
+        setBusy(true)
+        setActionError('')
+        try {
+          const st = await shell.downloadDesktopUpdate()
+          if (st) setDesktopUpdate(st)
+        } catch (err) {
+          setActionError(err?.message || String(err))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const runInstall = async () => {
+        if (!shell || typeof shell.installDesktopUpdate !== 'function') return
+        setActionError('')
+        try {
+          const res = await shell.installDesktopUpdate()
+          if (res && res.ok === false && res.error) setActionError(res.error)
+        } catch (err) {
+          setActionError(err?.message || String(err))
+        }
+      }
+
+      const runReveal = async () => {
+        if (!shell || typeof shell.revealDesktopUpdate !== 'function') return
+        try {
+          await shell.revealDesktopUpdate()
+        } catch {}
+      }
+
+      const descLines = []
+      if (platformLabel) {
+        descLines.push(`平台：${platformLabel}${isDmgMode ? '（手动打开 .dmg 覆盖安装）' : ''}`)
+      }
+      if (desktopUpdate?.message) {
+        descLines.push(desktopUpdate.message)
+      } else if (!shell) {
+        descLines.push('当前不在桌面端外壳环境中运行。')
+      }
+
+      const progressPct = desktopUpdate?.status === 'downloading' && desktopUpdate?.progress
+        ? Math.max(0, Math.min(100, Number(desktopUpdate.progress.percent) || 0))
+        : null
+
+      let actions = null
+      if (shell && desktopUpdate?.status !== 'unsupported') {
+        if (desktopUpdate?.status === 'downloaded') {
+          actions = h('div', { className: 'lb-set-actions' },
+            isDmgMode && typeof shell.revealDesktopUpdate === 'function'
+              ? h('button', {
+                  type: 'button',
+                  className: 'lb-btn',
+                  onClick: () => void runReveal(),
+                }, '在 Finder 中显示')
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'lb-btn lb-btn-primary',
+              onClick: () => void runInstall(),
+            }, isDmgMode ? '打开安装包 (.dmg)' : '重启并安装'),
+          )
+        } else if (desktopUpdate?.status === 'available') {
+          actions = h('div', { className: 'lb-set-actions' },
+            h('button', {
+              type: 'button',
+              className: 'lb-btn',
+              disabled: busy,
+              onClick: () => void runCheck(),
+            }, '检查更新'),
+            h('button', {
+              type: 'button',
+              className: 'lb-btn lb-btn-primary',
+              disabled: busy,
+              onClick: () => void runDownload(),
+            }, busy
+              ? '正在下载…'
+              : (isDmgMode
+                  ? `下载 v${desktopUpdate.availableVersion || ''} (.dmg)`
+                  : `下载 v${desktopUpdate.availableVersion || ''}`)),
+          )
+        } else {
+          actions = h('div', { className: 'lb-set-actions' },
+            h('button', {
+              type: 'button',
+              className: 'lb-btn',
+              disabled: busy || desktopUpdate?.status === 'checking' || desktopUpdate?.status === 'downloading',
+              onClick: () => void runCheck(),
+            }, desktopUpdate?.status === 'checking'
+              ? '检查中…'
+              : desktopUpdate?.status === 'downloading'
+                ? '下载中…'
+                : '检查更新'),
+          )
+        }
+      }
+
+      const displayError = actionError || (desktopUpdate?.status === 'error' ? (desktopUpdate.error || desktopUpdate.message) : '')
+
+      return h('div', { className: 'lb-settings-page' },
+        h('h2', { className: 'lb-settings-title' }, '桌面端更新'),
+        h('section', { className: 'lb-set-group' },
+          h('h3', { className: 'lb-set-group-title' }, BRAND_NAME),
+          h('div', { className: 'lb-set-card' },
+            h('div', { className: 'lb-set-row' },
+              h('div', { className: 'lb-set-copy' },
+                h('div', { className: 'lb-set-title' }, `${BRAND_NAME} ${versionText}`),
+                descLines.map((line, i) => h('div', { key: i, className: 'lb-set-desc' }, line)),
+                progressPct !== null
+                  ? h('div', { className: 'lb-progress-wrap', role: 'progressbar', 'aria-valuenow': progressPct, 'aria-valuemin': 0, 'aria-valuemax': 100 },
+                      h('div', { className: 'lb-progress-bar', style: { width: `${progressPct}%` } }),
+                    )
+                  : null,
+              ),
+              actions,
+            ),
+            displayError ? h('div', { className: 'lb-error-banner', role: 'alert' }, displayError) : null,
+          ),
+        ),
+      )
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
@@ -124,12 +424,28 @@ html[data-local-frameless] .local-brand-dragbar {
           disposers.push(ctx.slots.inject('conversation.hero.brand.mark', () =>
             ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark)
           ))
+          if (typeof window !== 'undefined' && window.desktopShell) {
+            disposers.push(ctx.slots.inject('settings.section', () =>
+              ctx.slots.register({
+                name: 'settings.section',
+                id: 'brand-desktop',
+                order: 84,
+                label: () => '桌面端更新',
+              }, DesktopUpdateSection)
+            ))
+            disposers.push(ctx.slots.inject('settings.section.icon', () =>
+              ctx.slots.register({
+                name: 'settings.section.icon',
+                id: 'brand-desktop',
+              }, DesktopUpdateIcon)
+            ))
+          }
           return () => {
             for (const dispose of disposers.reverse()) {
               try { dispose() } catch {}
             }
           }
-        }, 'local-brand: sidebar & hero branding')
+        }, 'local-brand: sidebar, hero branding & desktop updates')
       },
     }
   },

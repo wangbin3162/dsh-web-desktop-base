@@ -27,13 +27,25 @@ function redactUrl(url) {
  * Start a bundled DSH Host in web profile mode and wait for its loopback URL.
  * Resolves once the URL line is printed; the child keeps running until stop().
  */
-export function startDshHost({ nodeBin, dshBin, dshHome, profile, patchFiles = [], useElectronAsNode = false, cwd, logDir, log = () => {}, timeoutMs = 45000 }) {
+export function startDshHost({
+  nodeBin,
+  dshBin,
+  dshHome,
+  profile,
+  patchFiles = [],
+  extraEnv = {},
+  useElectronAsNode = false,
+  cwd,
+  logDir,
+  log = () => {},
+  timeoutMs = 45000,
+}) {
   return new Promise((resolve, reject) => {
     fs.mkdirSync(logDir, { recursive: true })
     const outLog = fs.createWriteStream(`${logDir}/host-out.log`, { flags: 'a' })
     const errLog = fs.createWriteStream(`${logDir}/host-err.log`, { flags: 'a' })
 
-    const env = { ...process.env, DSH_HOME: dshHome }
+    const env = { ...process.env, ...extraEnv, DSH_HOME: dshHome }
     if (useElectronAsNode) {
       env.ELECTRON_RUN_AS_NODE = '1'
     } else {
@@ -45,10 +57,11 @@ export function startDshHost({ nodeBin, dshBin, dshHome, profile, patchFiles = [
     const patchArgs = patchFiles.flatMap(file => ['--patch', file])
     const args = [dshBin, '--profile', profile, ...patchArgs, '--no-open', '--port', '0']
     log(`spawn host: ${nodeBin} ${args.join(' ')}`)
+    // Keep stdin as a pipe so child processes can detect parent exit cleanly.
     const child = spawn(nodeBin, args, {
       cwd,
       env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
 
@@ -123,6 +136,7 @@ export function startDshHost({ nodeBin, dshBin, dshHome, profile, patchFiles = [
 export function stopDshHost(child, log = () => {}) {
   if (!child || child.exitCode !== null || child.killed) return
   log(`stopping DSH Host pid=${child.pid}`)
+  try { child.stdin?.end?.() } catch {}
   try { child.kill('SIGTERM') } catch {}
   const killer = setTimeout(() => {
     try {
@@ -135,4 +149,32 @@ export function stopDshHost(child, log = () => {}) {
   }, 3000)
   killer.unref?.()
   child.once('exit', () => clearTimeout(killer))
+}
+
+export function stopDshHostAsync(child, log = () => {}, timeoutMs = 4000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(killer)
+      resolve()
+    }
+    log(`stopping DSH Host pid=${child.pid} (awaiting exit)`)
+    child.once('exit', finish)
+    try { child.stdin?.end?.() } catch {}
+    try { child.kill('SIGTERM') } catch {}
+    const killer = setTimeout(() => {
+      try {
+        if (process.platform === 'win32') {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        } else {
+          child.kill('SIGKILL')
+        }
+      } catch {}
+      setTimeout(finish, 500)
+    }, timeoutMs)
+    killer.unref?.()
+  })
 }

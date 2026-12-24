@@ -1,9 +1,10 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain, session } from 'electron'
+import { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolvePaths } from './paths.js'
 import { ensureProfile } from './profile.js'
 import { startDshHost, stopDshHost } from './host.js'
+import { createDesktopUpdater } from './updater.js'
 import { createMainWindow, APP_TITLE } from './window.js'
 
 app.setName(APP_TITLE)
@@ -16,6 +17,7 @@ if (!gotLock) {
   let mainWindow = null
   let host = null
   let hostUrl = null
+  let desktopUpdater = null
   let quitting = false
 
   function log(message) {
@@ -87,6 +89,11 @@ if (!gotLock) {
       platform: process.platform,
       packaged: app.isPackaged,
     }))
+    ipcMain.handle('shell:update-get-status', () => desktopUpdater ? desktopUpdater.getStatus() : null)
+    ipcMain.handle('shell:update-check', () => desktopUpdater ? desktopUpdater.checkForUpdates({ silent: false }) : null)
+    ipcMain.handle('shell:update-download', () => desktopUpdater ? desktopUpdater.downloadUpdate() : null)
+    ipcMain.handle('shell:update-install', () => desktopUpdater ? desktopUpdater.quitAndInstall() : { ok: false, reason: 'unavailable' })
+    ipcMain.handle('shell:update-reveal', () => desktopUpdater ? desktopUpdater.revealDownload() : { ok: false, reason: 'unavailable' })
   }
 
   async function boot() {
@@ -102,6 +109,13 @@ if (!gotLock) {
 
     setupMenu()
     registerIpc()
+    desktopUpdater = createDesktopUpdater({
+      app,
+      shell,
+      getMainWindow: () => mainWindow,
+      log,
+    })
+    desktopUpdater.startAutoCheck()
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(new Set(['clipboard-read', 'clipboard-write', 'notifications']).has(permission))
     })
@@ -230,6 +244,10 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     quitting = true
+    if (desktopUpdater) {
+      desktopUpdater.dispose()
+      desktopUpdater = null
+    }
     if (host) {
       stopDshHost(host.child, log)
       host = null

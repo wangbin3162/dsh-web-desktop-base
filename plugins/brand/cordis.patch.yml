@@ -29,6 +29,11 @@
 - id: message-feedback
   disabled: true
 
+# Suppress official 0.2 preview welcome modal on first launch
+- id: ui-settings-general
+  config:
+    welcomeNoticeVersion: '2026-09-28.1'
+
 # Built-in brand plugin (resolved from profile node_modules, not listed as a user bundle)
 - insert:
     - id: brand

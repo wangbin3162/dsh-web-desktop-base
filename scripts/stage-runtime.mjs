@@ -54,20 +54,57 @@ const runtimePkg = {
 }
 fs.writeFileSync(path.join(dshDir, 'package.json'), JSON.stringify(runtimePkg, null, 2) + '\n', 'utf8')
 fs.writeFileSync(path.join(dshDir, '.npmrc'), 'node-linker=hoisted\nshamefully-hoist=true\n', 'utf8')
+const rootWorkspaceYaml = path.join(root, 'pnpm-workspace.yaml')
+if (fs.existsSync(rootWorkspaceYaml)) {
+  fs.copyFileSync(rootWorkspaceYaml, path.join(dshDir, 'pnpm-workspace.yaml'))
+}
 
 // 3. Install flat production dependencies with pnpm (no symlinks, safe for extraResources)
 if (skipInstall) {
   console.log('[stage-runtime] --skip-install specified, skipped dependency install')
 } else {
   console.log('[stage-runtime] installing DSH production dependencies via pnpm (hoisted)...')
-  const res = spawnSync(
-    process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
-    ['install', '--prod', '--no-frozen-lockfile', '--config.node-linker=hoisted'],
-    { cwd: dshDir, stdio: 'inherit', shell: process.platform === 'win32' },
-  )
+  const installArgs = ['install', '--prod', '--no-frozen-lockfile', '--config.node-linker=hoisted']
+  const npmExecPath = process.env.npm_execpath
+  const res = npmExecPath && fs.existsSync(npmExecPath) && /\.(c?js|mjs)$/i.test(npmExecPath)
+    ? spawnSync(process.execPath, [npmExecPath, ...installArgs], { cwd: dshDir, stdio: 'inherit' })
+    : spawnSync(
+        process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
+        installArgs,
+        { cwd: dshDir, stdio: 'inherit', shell: true },
+      )
+  if (res.error) {
+    throw new Error(`pnpm install spawn error in ${dshDir}: ${res.error.message}`)
+  }
   if (res.status !== 0) {
     throw new Error(`pnpm install failed in ${dshDir} (exit=${res.status})`)
   }
+}
+
+// 4. Copy electron-updater and its small pure-JS transitive deps into build/runtime/updater/node_modules
+//    so the packaged shell can load it even though app.asar excludes node_modules.
+{
+  const { createRequire } = await import('node:module')
+  const req = createRequire(import.meta.url)
+  const updaterModulesDir = path.join(runtimeDir, 'updater', 'node_modules')
+  fs.mkdirSync(updaterModulesDir, { recursive: true })
+  const visited = new Set()
+  const copyPkg = (pkgName, from) => {
+    let pkgJsonPath
+    try { pkgJsonPath = req.resolve(`${pkgName}/package.json`, { paths: [from] }) } catch { return }
+    const pkgDir = path.dirname(pkgJsonPath)
+    const meta = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'))
+    if (visited.has(meta.name)) return
+    visited.add(meta.name)
+    const dest = path.join(updaterModulesDir, ...meta.name.split('/'))
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    fs.cpSync(pkgDir, dest, { recursive: true, dereference: true, filter: s => path.basename(s) !== 'node_modules' })
+    for (const dep of Object.keys(meta.dependencies || {})) {
+      copyPkg(dep, pkgJsonPath)
+    }
+  }
+  copyPkg('electron-updater', root)
+  console.log(`[stage-runtime] staged electron-updater (${visited.size} packages) -> ${updaterModulesDir}`)
 }
 
 console.log(`[stage-runtime] done -> ${runtimeDir}`)
