@@ -71,6 +71,43 @@ html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag
 ):where(:not([data-window-drag-exclude] *)) {
   -webkit-app-region: no-drag;
 }
+/* Windows custom caption menu bar (matches official DSH desktop layout). */
+.lb-win-menubar {
+  position: fixed;
+  top: 0;
+  left: var(--dsh-windows-menu-start, 48px);
+  height: var(--dsh-windows-titlebar-height, 36px);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  z-index: 31;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+}
+html[data-windows-titlebar][data-fullscreen] .lb-win-menubar {
+  display: none;
+}
+.lb-win-menu-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #4b5563);
+  font-size: 13px;
+  line-height: 1;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  font-family: inherit;
+}
+.lb-win-menu-btn:hover {
+  background: var(--dsw-alias-bg-hover, rgba(0, 0, 0, 0.06));
+  color: var(--dsw-alias-label-primary, #1f2937);
+}
+.lb-win-menu-btn:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #4d6bfe);
+  outline-offset: -2px;
+}
 .lb-settings-page {
   display: flex;
   flex-direction: column;
@@ -589,11 +626,90 @@ div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-n
       )
     }
 
+    function setupWindowsTitlebar() {
+      const shell = typeof window !== 'undefined' ? window.desktopShell : null
+      if (!shell || !shell.isElectron || shell.platform !== 'win32') return () => {}
+
+      const html = document.documentElement
+      const height = Number(shell.titleBarHeight) > 0 ? Number(shell.titleBarHeight) : 36
+      html.setAttribute('data-windows-titlebar', '')
+      html.style.setProperty('--dsh-windows-titlebar-height', `${height}px`)
+
+      const menubar = document.createElement('div')
+      menubar.className = 'lb-win-menubar'
+      menubar.setAttribute('data-window-drag-exclude', '')
+      menubar.setAttribute('role', 'menubar')
+
+      const makeBtn = (label, key) => {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'lb-win-menu-btn'
+        btn.setAttribute('role', 'menuitem')
+        btn.textContent = label
+        btn.addEventListener('click', () => {
+          if (typeof shell.popupMenu !== 'function') return
+          const rect = btn.getBoundingClientRect()
+          void shell.popupMenu(key, { x: rect.left, y: rect.bottom })
+        })
+        return btn
+      }
+      menubar.appendChild(makeBtn('应用', 'app'))
+      menubar.appendChild(makeBtn('编辑', 'edit'))
+      document.body.appendChild(menubar)
+
+      const unsubFullscreen = typeof shell.onFullscreenChange === 'function'
+        ? shell.onFullscreenChange(isFullscreen => {
+            if (isFullscreen) html.setAttribute('data-fullscreen', '')
+            else html.removeAttribute('data-fullscreen')
+          })
+        : () => {}
+
+      let lastColor = ''
+      let lastSymbol = ''
+      const syncOverlayTheme = () => {
+        if (typeof shell.setTitleBarOverlay !== 'function') return
+        const body = document.body
+        if (!body) return
+        const isDark = body.hasAttribute('data-ds-dark-theme')
+        const cs = getComputedStyle(body)
+        const rawColor = cs.getPropertyValue('--dsw-specific-sidebar-fill').trim()
+        const rawSymbol = cs.getPropertyValue('--dsw-alias-label-primary').trim()
+        const color = rawColor || (isDark ? '#1f2023' : '#f5f6f8')
+        const symbolColor = rawSymbol || (isDark ? '#e5e7eb' : '#1f2937')
+        if (color === lastColor && symbolColor === lastSymbol) return
+        lastColor = color
+        lastSymbol = symbolColor
+        void shell.setTitleBarOverlay({ color, symbolColor })
+      }
+      syncOverlayTheme()
+
+      let observer = null
+      if (typeof MutationObserver !== 'undefined' && document.body) {
+        observer = new MutationObserver(() => syncOverlayTheme())
+        observer.observe(document.body, {
+          attributes: true,
+          attributeFilter: ['data-ds-dark-theme', 'style'],
+        })
+      }
+
+      return () => {
+        if (observer) {
+          observer.disconnect()
+          observer = null
+        }
+        try { unsubFullscreen() } catch {}
+        if (menubar.parentNode) menubar.parentNode.removeChild(menubar)
+        html.removeAttribute('data-windows-titlebar')
+        html.style.removeProperty('--dsh-windows-titlebar-height')
+        html.removeAttribute('data-fullscreen')
+      }
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
         ctx.effect(() => {
-          const disposers = [installStyles()]
+          const disposers = [installStyles(), setupWindowsTitlebar()]
           let newSessionDisposer = null
           let disposed = false
 

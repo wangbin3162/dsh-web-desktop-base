@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } from 'electron'
+import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, session, shell } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolvePaths } from './paths.js'
@@ -15,6 +15,7 @@ if (!gotLock) {
 } else {
   let paths
   let mainWindow = null
+  let tray = null
   let host = null
   let hostUrl = null
   let desktopUpdater = null
@@ -32,10 +33,72 @@ if (!gotLock) {
     } catch {}
   }
 
+  function showMainWindow() {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+      return
+    }
+    if (hostUrl) {
+      mainWindow = createMainWindow(paths, {
+        shouldHideOnClose: () => !quitting,
+      })
+      mainWindow.on('closed', () => { mainWindow = null })
+      mainWindow.loadURL(hostUrl)
+    }
+  }
+
+  function buildEditSubmenu() {
+    return [
+      { role: 'undo', label: '撤销' },
+      { role: 'redo', label: '重做' },
+      { type: 'separator' },
+      { role: 'cut', label: '剪切' },
+      { role: 'copy', label: '复制' },
+      { role: 'paste', label: '粘贴' },
+      { role: 'selectAll', label: '全选' },
+    ]
+  }
+
+  function buildAppSubmenu() {
+    return [
+      { role: 'reload', label: '刷新界面' },
+      { role: 'toggleDevTools', label: '开发者工具' },
+      { type: 'separator' },
+      { role: 'resetZoom', label: '实际大小' },
+      { role: 'zoomIn', label: '放大' },
+      { role: 'zoomOut', label: '缩小' },
+      { type: 'separator' },
+      { role: 'togglefullscreen', label: '切换全屏' },
+      { type: 'separator' },
+      { role: 'minimize', label: '最小化' },
+      {
+        label: '隐藏到托盘',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
+        },
+      },
+      { type: 'separator' },
+      {
+        label: `退出 ${APP_TITLE}`,
+        click: () => {
+          quitting = true
+          app.quit()
+        },
+      },
+    ]
+  }
+
   function setupMenu() {
     const isMac = process.platform === 'darwin'
+    if (!isMac) {
+      // On Windows/Linux, hide the native menu bar so the custom top caption row owns 应用 / 编辑.
+      Menu.setApplicationMenu(null)
+      return
+    }
     const template = [
-      ...(isMac ? [{
+      {
         label: app.name,
         submenu: [
           { role: 'about' },
@@ -46,18 +109,10 @@ if (!gotLock) {
           { type: 'separator' },
           { role: 'quit' },
         ],
-      }] : []),
+      },
       {
         label: '编辑',
-        submenu: [
-          { role: 'undo', label: '撤销' },
-          { role: 'redo', label: '重做' },
-          { type: 'separator' },
-          { role: 'cut', label: '剪切' },
-          { role: 'copy', label: '复制' },
-          { role: 'paste', label: '粘贴' },
-          { role: 'selectAll', label: '全选' },
-        ],
+        submenu: buildEditSubmenu(),
       },
       {
         label: '视图',
@@ -84,6 +139,41 @@ if (!gotLock) {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template))
   }
 
+  function setupTray() {
+    if (tray) return
+    if (!paths?.logoPath || !fs.existsSync(paths.logoPath)) {
+      log(`tray skipped: logo not found at ${paths?.logoPath}`)
+      return
+    }
+    const isMac = process.platform === 'darwin'
+    const iconSize = isMac ? 18 : 16
+    const trayIcon = nativeImage.createFromPath(paths.logoPath).resize({
+      width: iconSize,
+      height: iconSize,
+      quality: 'best',
+    })
+    tray = new Tray(trayIcon)
+    tray.setToolTip(APP_TITLE)
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: `打开 ${APP_TITLE}`,
+        click: () => showMainWindow(),
+      },
+      { type: 'separator' },
+      {
+        label: `退出 ${APP_TITLE}`,
+        click: () => {
+          quitting = true
+          app.quit()
+        },
+      },
+    ])
+    tray.setContextMenu(contextMenu)
+    if (!isMac) {
+      tray.on('click', () => showMainWindow())
+    }
+  }
+
   function registerIpc() {
     ipcMain.handle('shell:app-info', () => ({
       name: app.getName(),
@@ -102,6 +192,33 @@ if (!gotLock) {
       return writeBrandSettings(paths.dshHome, patch)
     })
     ipcMain.handle('shell:restart-host', () => restartHost())
+    ipcMain.handle('shell:popup-menu', (_event, menuKey, coords) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      let submenu = null
+      if (menuKey === 'app') submenu = buildAppSubmenu()
+      else if (menuKey === 'edit') submenu = buildEditSubmenu()
+      if (!submenu) return
+      const menu = Menu.buildFromTemplate(submenu)
+      const options = { window: mainWindow }
+      if (coords && Number.isFinite(coords.x) && Number.isFinite(coords.y)) {
+        options.x = Math.round(coords.x)
+        options.y = Math.round(coords.y)
+      }
+      menu.popup(options)
+    })
+    ipcMain.handle('shell:titlebar-overlay-set', (_event, overlay) => {
+      if (process.platform !== 'win32') return
+      if (!mainWindow || mainWindow.isDestroyed() || typeof mainWindow.setTitleBarOverlay !== 'function') return
+      const color = typeof overlay?.color === 'string' && overlay.color.trim() ? overlay.color.trim() : null
+      const symbolColor = typeof overlay?.symbolColor === 'string' && overlay.symbolColor.trim() ? overlay.symbolColor.trim() : null
+      if (!color && !symbolColor) return
+      try {
+        mainWindow.setTitleBarOverlay({
+          ...(color ? { color } : {}),
+          ...(symbolColor ? { symbolColor } : {}),
+        })
+      } catch {}
+    })
   }
 
   async function startHost() {
@@ -169,6 +286,7 @@ if (!gotLock) {
     return restartingPromise
   }
 
+
   async function boot() {
     paths = resolvePaths()
     fs.mkdirSync(paths.logDir, { recursive: true })
@@ -181,6 +299,7 @@ if (!gotLock) {
     }
 
     setupMenu()
+    setupTray()
     registerIpc()
     desktopUpdater = createDesktopUpdater({
       app,
@@ -193,7 +312,9 @@ if (!gotLock) {
       callback(new Set(['clipboard-read', 'clipboard-write', 'notifications']).has(permission))
     })
 
-    mainWindow = createMainWindow(paths)
+    mainWindow = createMainWindow(paths, {
+      shouldHideOnClose: () => !quitting,
+    })
     const splashPath = path.join(paths.rendererDir, 'splash.html')
     if (fs.existsSync(splashPath)) await mainWindow.loadFile(splashPath)
     mainWindow.show()
@@ -265,10 +386,7 @@ if (!gotLock) {
   }
 
   app.on('second-instance', () => {
-    if (!mainWindow) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
+    showMainWindow()
   })
 
   app.whenReady().then(boot).catch(error => {
@@ -277,18 +395,21 @@ if (!gotLock) {
   })
 
   app.on('activate', () => {
-    if (!BrowserWindow.getAllWindows().length && hostUrl) {
-      mainWindow = createMainWindow(paths)
-      mainWindow.loadURL(hostUrl)
-    }
+    showMainWindow()
   })
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit()
+    if (quitting || (process.platform !== 'darwin' && !tray)) {
+      app.quit()
+    }
   })
 
   app.on('before-quit', () => {
     quitting = true
+    if (tray) {
+      tray.destroy()
+      tray = null
+    }
     if (desktopUpdater) {
       desktopUpdater.dispose()
       desktopUpdater = null

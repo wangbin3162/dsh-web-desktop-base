@@ -2,10 +2,12 @@ import { BrowserWindow, shell } from 'electron'
 import fs from 'node:fs'
 
 export const APP_TITLE = 'dsh-web-desktop-base'
+export const WINDOWS_TITLEBAR_HEIGHT = 36
 
-export function createMainWindow(paths, { onOpenExternal } = {}) {
+export function createMainWindow(paths, { onOpenExternal, shouldHideOnClose } = {}) {
   const hasIcon = paths.logoPath && fs.existsSync(paths.logoPath)
   const isMac = process.platform === 'darwin'
+  const isWin = process.platform === 'win32'
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -20,7 +22,17 @@ export function createMainWindow(paths, { onOpenExternal } = {}) {
           titleBarStyle: 'hiddenInset',
           trafficLightPosition: { x: 14, y: 14 },
         }
-      : {}),
+      : isWin
+        ? {
+            titleBarStyle: 'hidden',
+            titleBarOverlay: {
+              color: '#f5f6f8',
+              symbolColor: '#1f2937',
+              height: WINDOWS_TITLEBAR_HEIGHT,
+            },
+            autoHideMenuBar: true,
+          }
+        : {}),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -32,10 +44,37 @@ export function createMainWindow(paths, { onOpenExternal } = {}) {
     },
   })
 
+  if (isWin) {
+    win.setMenuBarVisibility(false)
+  }
+
   // Keep the window title branded even after DSH Web updates document.title.
   win.on('page-title-updated', event => {
     event.preventDefault()
     win.setTitle(APP_TITLE)
+  })
+
+  // Sync fullscreen state to the renderer so frameless titlebar offsets collapse properly.
+  win.on('enter-full-screen', () => {
+    if (!win.isDestroyed()) win.webContents.send('shell:fullscreen-change', true)
+  })
+  win.on('leave-full-screen', () => {
+    if (!win.isDestroyed()) win.webContents.send('shell:fullscreen-change', false)
+  })
+
+  // Close button hides to the system tray / menu bar instead of terminating the process.
+  win.on('close', event => {
+    if (shouldHideOnClose && shouldHideOnClose()) {
+      event.preventDefault()
+      if (isMac && win.isFullScreen()) {
+        win.once('leave-full-screen', () => {
+          if (!win.isDestroyed()) win.hide()
+        })
+        win.setFullScreen(false)
+      } else {
+        win.hide()
+      }
+    }
   })
 
   win.once('ready-to-show', () => win.show())
