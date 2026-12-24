@@ -29,6 +29,9 @@
 - id: message-feedback
   disabled: true
 
+# Official management entries are controlled dynamically via brand-ui.patch.yml
+# from the "桌面端设置" panel (showAgentPresets / showSchedules / showSidebarPlugins).
+
 # Suppress official 0.2 preview welcome modal on first launch
 - id: ui-settings-general
   config:

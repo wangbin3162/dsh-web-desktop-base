@@ -3,11 +3,14 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('desktopShell', {
   isElectron: true,
   getAppInfo: () => ipcRenderer.invoke('shell:app-info'),
+  restartHost: () => ipcRenderer.invoke('shell:restart-host'),
   getDesktopUpdateStatus: () => ipcRenderer.invoke('shell:update-get-status'),
   checkDesktopUpdate: () => ipcRenderer.invoke('shell:update-check'),
   downloadDesktopUpdate: () => ipcRenderer.invoke('shell:update-download'),
   installDesktopUpdate: () => ipcRenderer.invoke('shell:update-install'),
   revealDesktopUpdate: () => ipcRenderer.invoke('shell:update-reveal'),
+  getBrandSettings: () => ipcRenderer.invoke('shell:brand-settings-get'),
+  setBrandSettings: (patch) => ipcRenderer.invoke('shell:brand-settings-set', patch),
   onDesktopUpdateStatus: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, payload) => callback(payload)

@@ -2,8 +2,8 @@ import { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } from 'elect
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolvePaths } from './paths.js'
-import { ensureProfile } from './profile.js'
-import { startDshHost, stopDshHost } from './host.js'
+import { ensureProfile, readBrandSettings, writeBrandSettings } from './profile.js'
+import { startDshHost, stopDshHost, stopDshHostAsync } from './host.js'
 import { createDesktopUpdater } from './updater.js'
 import { createMainWindow, APP_TITLE } from './window.js'
 
@@ -18,6 +18,8 @@ if (!gotLock) {
   let host = null
   let hostUrl = null
   let desktopUpdater = null
+  let restarting = false
+  let restartingPromise = null
   let quitting = false
 
   function log(message) {
@@ -94,6 +96,77 @@ if (!gotLock) {
     ipcMain.handle('shell:update-download', () => desktopUpdater ? desktopUpdater.downloadUpdate() : null)
     ipcMain.handle('shell:update-install', () => desktopUpdater ? desktopUpdater.quitAndInstall() : { ok: false, reason: 'unavailable' })
     ipcMain.handle('shell:update-reveal', () => desktopUpdater ? desktopUpdater.revealDownload() : { ok: false, reason: 'unavailable' })
+    ipcMain.handle('shell:brand-settings-get', () => paths ? readBrandSettings(paths.dshHome) : null)
+    ipcMain.handle('shell:brand-settings-set', (_event, patch) => {
+      if (!paths) return null
+      return writeBrandSettings(paths.dshHome, patch)
+    })
+    ipcMain.handle('shell:restart-host', () => restartHost())
+  }
+
+  async function startHost() {
+    const profile = ensureProfile({
+      dshHome: paths.dshHome,
+      profileName: paths.profileName,
+      pluginDir: paths.pluginDir,
+      brandPluginDir: paths.brandPluginDir,
+      log,
+    })
+    log(`profile ready at ${profile.profileDir}`)
+
+    const started = await startDshHost({
+      nodeBin: paths.nodeBin,
+      dshBin: paths.dshBin,
+      dshHome: paths.dshHome,
+      profile: paths.profileName,
+      patchFiles: profile.patchFiles,
+      useElectronAsNode: paths.useElectronAsNode,
+      cwd: paths.projectRoot,
+      logDir: paths.logDir,
+      log,
+    })
+    started.child.once('exit', (code, signal) => {
+      if (quitting || restarting) return
+      if (host && host.child !== started.child) return
+      log(`DSH Host exited unexpectedly (code=${code}, signal=${signal})`)
+      host = null
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        dialog.showErrorBox('工作台已停止', `DSH Host 已退出（code=${code}, signal=${signal}）。请查看日志：${paths.logDir}`)
+      }
+    })
+    host = started
+    hostUrl = started.url
+    return started
+  }
+
+  function restartHost() {
+    if (restartingPromise) return restartingPromise
+    restartingPromise = (async () => {
+      restarting = true
+      const splashPath = path.join(paths.rendererDir, 'splash.html')
+      try {
+        if (mainWindow && !mainWindow.isDestroyed() && fs.existsSync(splashPath)) {
+          await mainWindow.loadFile(splashPath).catch(() => {})
+        }
+        if (host) {
+          const oldChild = host.child
+          host = null
+          await stopDshHostAsync(oldChild, log)
+        }
+        const started = await startHost()
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          await mainWindow.loadURL(started.url)
+        }
+        return { ok: true }
+      } catch (error) {
+        log(`restartHost failed: ${error && error.stack ? error.stack : error}`)
+        return { ok: false, error: error?.message || String(error) }
+      } finally {
+        restarting = false
+        restartingPromise = null
+      }
+    })()
+    return restartingPromise
   }
 
   async function boot() {
@@ -120,15 +193,6 @@ if (!gotLock) {
       callback(new Set(['clipboard-read', 'clipboard-write', 'notifications']).has(permission))
     })
 
-    const profile = ensureProfile({
-      dshHome: paths.dshHome,
-      profileName: paths.profileName,
-      pluginDir: paths.pluginDir,
-      brandPluginDir: paths.brandPluginDir,
-      log,
-    })
-    log(`profile ready at ${profile.profileDir}`)
-
     mainWindow = createMainWindow(paths)
     const splashPath = path.join(paths.rendererDir, 'splash.html')
     if (fs.existsSync(splashPath)) await mainWindow.loadFile(splashPath)
@@ -136,26 +200,7 @@ if (!gotLock) {
     mainWindow.on('closed', () => { mainWindow = null })
 
     try {
-      host = await startDshHost({
-        nodeBin: paths.nodeBin,
-        dshBin: paths.dshBin,
-        dshHome: paths.dshHome,
-        profile: paths.profileName,
-        patchFiles: profile.patchFiles,
-        useElectronAsNode: paths.useElectronAsNode,
-        cwd: paths.projectRoot,
-        logDir: paths.logDir,
-        log,
-      })
-      hostUrl = host.url
-      host.child.once('exit', (code, signal) => {
-        if (quitting) return
-        log(`DSH Host exited unexpectedly (code=${code}, signal=${signal})`)
-        host = null
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          dialog.showErrorBox('工作台已停止', `DSH Host 已退出（code=${code}, signal=${signal}）。请查看日志：${paths.logDir}`)
-        }
-      })
+      await startHost()
       await mainWindow.loadURL(hostUrl)
       log('loaded DSH Web UI')
       if (process.env.DSH_DESKTOP_SMOKE === '1') await runSmokeTest()

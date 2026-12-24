@@ -4,6 +4,66 @@ import path from 'node:path'
 const OPEN_BROWSER_PACKAGE = '@local/open-browser'
 const BRAND_PACKAGE = '@local/brand'
 
+export const DEFAULT_BRAND_SETTINGS = Object.freeze({
+  showAgentPresets: true,
+  showSchedules: true,
+  showNewSession: true,
+  showSidebarPlugins: true,
+})
+
+export function brandSettingsPath(dshHome) {
+  return path.join(dshHome, 'brand-settings.json')
+}
+
+export function normalizeBrandSettings(raw) {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  return {
+    showAgentPresets: typeof input.showAgentPresets === 'boolean'
+      ? input.showAgentPresets
+      : DEFAULT_BRAND_SETTINGS.showAgentPresets,
+    showSchedules: typeof input.showSchedules === 'boolean'
+      ? input.showSchedules
+      : DEFAULT_BRAND_SETTINGS.showSchedules,
+    showNewSession: typeof input.showNewSession === 'boolean'
+      ? input.showNewSession
+      : DEFAULT_BRAND_SETTINGS.showNewSession,
+    showSidebarPlugins: typeof input.showSidebarPlugins === 'boolean'
+      ? input.showSidebarPlugins
+      : DEFAULT_BRAND_SETTINGS.showSidebarPlugins,
+  }
+}
+
+export function readBrandSettings(dshHome) {
+  try {
+    const file = brandSettingsPath(dshHome)
+    if (!fs.existsSync(file)) return { ...DEFAULT_BRAND_SETTINGS }
+    return normalizeBrandSettings(JSON.parse(fs.readFileSync(file, 'utf8')))
+  } catch {
+    return { ...DEFAULT_BRAND_SETTINGS }
+  }
+}
+
+export function writeBrandSettings(dshHome, patch) {
+  const next = normalizeBrandSettings({ ...readBrandSettings(dshHome), ...(patch && typeof patch === 'object' ? patch : {}) })
+  fs.mkdirSync(dshHome, { recursive: true })
+  fs.writeFileSync(brandSettingsPath(dshHome), JSON.stringify(next, null, 2) + '\n', 'utf8')
+  return next
+}
+
+function buildBrandUiPatchYml(settings) {
+  const s = normalizeBrandSettings(settings)
+  return [
+    '# Auto-generated from brand-settings.json. Do not edit manually.',
+    '- id: ui-agent-preset',
+    `  disabled: ${s.showAgentPresets ? 'false' : 'true'}`,
+    '- id: ui-schedule',
+    `  disabled: ${s.showSchedules ? 'false' : 'true'}`,
+    '- id: ui-plugin-manager',
+    `  disabled: ${s.showSidebarPlugins ? 'false' : 'true'}`,
+    '',
+  ].join('\n')
+}
+
 const CORDIS_YML = `# dsh profile root — an empty entry list. The tree is composed as patches:
 # each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml, then any
 # --patch overlays. Edit cordis.patch.yml, not this file.
@@ -80,6 +140,9 @@ export function ensureProfile({ dshHome, profileName, pluginDir, brandPluginDir,
   if (brandPluginDir) {
     linkPlugin(profileDir, BRAND_PACKAGE, 'brand', brandPluginDir, log)
     patchFiles.push(path.join(brandPluginDir, 'cordis.patch.yml'))
+    const brandUiPatchPath = path.join(profileDir, 'brand-ui.patch.yml')
+    fs.writeFileSync(brandUiPatchPath, buildBrandUiPatchYml(readBrandSettings(dshHome)), 'utf8')
+    patchFiles.push(brandUiPatchPath)
   }
   return { profileDir, profile: profileName, patchFiles }
 }

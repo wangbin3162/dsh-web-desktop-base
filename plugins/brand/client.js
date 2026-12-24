@@ -171,6 +171,75 @@ html[data-local-frameless] .local-brand-dragbar {
   border: 1px solid rgba(220, 38, 38, 0.25);
   word-break: break-word;
 }
+.lb-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.lb-switch-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.lb-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+}
+.lb-switch-track {
+  position: relative;
+  display: block;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--dsw-alias-border-l2, #cbd5e1);
+  transition: background 150ms ease;
+}
+.lb-switch input:checked + .lb-switch-track {
+  background: var(--dsw-alias-button-info-fill, #2563eb);
+}
+.lb-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  transition: transform 150ms ease;
+}
+.lb-switch input:checked + .lb-switch-track .lb-switch-thumb {
+  transform: translateX(16px);
+}
+.lb-restart-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 16px 14px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--dsw-alias-label-primary, #1f2937);
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.22);
+}
+/* Hide native sidebar "New Session" action via public sidebar.session.action slot when disabled. */
+div:has(> div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) {
+  display: none !important;
+}
+div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) {
+  height: 36px !important;
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+}
+div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) + div + div [data-sidebar-scrollport] {
+  grid-template-rows: 2px max-content 2px max-content !important;
+}
 `
       document.head.appendChild(style)
 
@@ -239,18 +308,53 @@ html[data-local-frameless] .local-brand-dragbar {
       )
     }
 
-    function DesktopUpdateSection() {
+    function HiddenNewSessionAction() {
+      return h('span', {
+        'data-local-brand-hide-new-session': '1',
+        hidden: true,
+        style: { display: 'none' },
+      })
+    }
+
+    function BrandSwitch({ checked, disabled, label, onChange }) {
+      return h('label', { className: 'lb-switch' + (disabled ? ' lb-switch-disabled' : '') },
+        h('input', {
+          type: 'checkbox',
+          role: 'switch',
+          checked: checked === true,
+          disabled: disabled === true,
+          'aria-label': label,
+          onChange: (event) => {
+            if (typeof onChange === 'function') onChange(event.target.checked)
+          },
+        }),
+        h('span', { className: 'lb-switch-track', 'aria-hidden': 'true' },
+          h('span', { className: 'lb-switch-thumb' }),
+        ),
+      )
+    }
+
+    let reconcileNewSessionHider = () => {}
+
+    function DesktopSettingsSection() {
       const { useState, useEffect } = React
       const [shellInfo, setShellInfo] = useState(null)
       const [desktopUpdate, setDesktopUpdate] = useState(null)
       const [busy, setBusy] = useState(false)
       const [actionError, setActionError] = useState('')
+      const [brandSettings, setBrandSettings] = useState(null)
+      const [settingsBusy, setSettingsBusy] = useState(false)
+      const [restartRequired, setRestartRequired] = useState(false)
+      const [restarting, setRestarting] = useState(false)
 
       useEffect(() => {
         const shell = typeof window !== 'undefined' ? window.desktopShell : null
         if (!shell) return undefined
         if (typeof shell.getAppInfo === 'function') {
           void shell.getAppInfo().then(info => setShellInfo(info || null)).catch(() => {})
+        }
+        if (typeof shell.getBrandSettings === 'function') {
+          void shell.getBrandSettings().then(s => { if (s) setBrandSettings(s) }).catch(() => {})
         }
         if (typeof shell.getDesktopUpdateStatus === 'function') {
           void shell.getDesktopUpdateStatus().then(st => { if (st) setDesktopUpdate(st) }).catch(() => {})
@@ -272,6 +376,43 @@ html[data-local-frameless] .local-brand-dragbar {
           ? 'Windows'
           : (shellInfo?.platform || '')
       const versionText = shellInfo?.version ? `v${shellInfo.version}` : '—'
+
+      const toggleBrandSetting = async (key, nextVal, needsRestart) => {
+        if (!shell || typeof shell.setBrandSettings !== 'function' || settingsBusy) return
+        setSettingsBusy(true)
+        setActionError('')
+        const prev = brandSettings
+        setBrandSettings(curr => ({ ...(curr || {}), [key]: nextVal }))
+        try {
+          const updated = await shell.setBrandSettings({ [key]: nextVal })
+          if (updated) setBrandSettings(updated)
+          if (key === 'showNewSession') {
+            reconcileNewSessionHider(nextVal === true)
+          }
+          if (needsRestart) setRestartRequired(true)
+        } catch (err) {
+          setBrandSettings(prev)
+          setActionError(err?.message || String(err))
+        } finally {
+          setSettingsBusy(false)
+        }
+      }
+
+      const runRestartHost = async () => {
+        if (!shell || typeof shell.restartHost !== 'function' || restarting) return
+        setRestarting(true)
+        setActionError('')
+        try {
+          const res = await shell.restartHost()
+          if (res && res.ok === false) {
+            setActionError(res.error || '重启工作台失败')
+            setRestarting(false)
+          }
+        } catch (err) {
+          setActionError(err?.message || String(err))
+          setRestarting(false)
+        }
+      }
 
       const runCheck = async () => {
         if (!shell || typeof shell.checkDesktopUpdate !== 'function' || busy) return
@@ -386,11 +527,17 @@ html[data-local-frameless] .local-brand-dragbar {
       }
 
       const displayError = actionError || (desktopUpdate?.status === 'error' ? (desktopUpdate.error || desktopUpdate.message) : '')
+      const nativeToggleRows = [
+        { key: 'showAgentPresets', title: 'Agent 预设设置', desc: '在设置中显示原生 Agent 预设管理。', needsRestart: true },
+        { key: 'showSchedules', title: '自动化任务入口', desc: '显示原生定时/自动化任务入口。', needsRestart: true },
+        { key: 'showSidebarPlugins', title: '侧栏「插件」入口', desc: '在左侧栏显示原生插件管理入口。', needsRestart: true },
+        { key: 'showNewSession', title: '原生「新会话」入口', desc: '在左侧栏显示原生新会话按钮（即时生效）。', needsRestart: false },
+      ]
 
       return h('div', { className: 'lb-settings-page' },
-        h('h2', { className: 'lb-settings-title' }, '桌面端更新'),
+        h('h2', { className: 'lb-settings-title' }, '桌面端设置'),
         h('section', { className: 'lb-set-group' },
-          h('h3', { className: 'lb-set-group-title' }, BRAND_NAME),
+          h('h3', { className: 'lb-set-group-title' }, '版本与更新'),
           h('div', { className: 'lb-set-card' },
             h('div', { className: 'lb-set-row' },
               h('div', { className: 'lb-set-copy' },
@@ -407,6 +554,32 @@ html[data-local-frameless] .local-brand-dragbar {
             displayError ? h('div', { className: 'lb-error-banner', role: 'alert' }, displayError) : null,
           ),
         ),
+        shell && typeof shell.getBrandSettings === 'function' ? h('section', { className: 'lb-set-group' },
+          h('h3', { className: 'lb-set-group-title' }, '原生界面入口'),
+          h('div', { className: 'lb-set-card' },
+            nativeToggleRows.map(row => h('div', { key: row.key, className: 'lb-set-row' },
+              h('div', { className: 'lb-set-copy' },
+                h('div', { className: 'lb-set-title' }, row.title),
+                h('div', { className: 'lb-set-desc' }, row.desc),
+              ),
+              h(BrandSwitch, {
+                checked: brandSettings ? brandSettings[row.key] === true : true,
+                disabled: settingsBusy || !brandSettings,
+                label: row.title,
+                onChange: next => void toggleBrandSetting(row.key, next, row.needsRestart),
+              }),
+            )),
+            restartRequired ? h('div', { className: 'lb-restart-banner', role: 'status' },
+              h('span', null, '部分开关变更需要重启工作台后生效。'),
+              h('button', {
+                type: 'button',
+                className: 'lb-btn lb-btn-primary',
+                disabled: restarting,
+                onClick: () => void runRestartHost(),
+              }, restarting ? '重启中…' : '重启工作台生效'),
+            ) : null,
+          ),
+        ) : null,
       )
     }
 
@@ -415,6 +588,33 @@ html[data-local-frameless] .local-brand-dragbar {
       apply(ctx) {
         ctx.effect(() => {
           const disposers = [installStyles()]
+          let newSessionDisposer = null
+          let disposed = false
+
+          const applyNewSessionHider = (showNewSession) => {
+            if (disposed) return
+            if (!showNewSession && !newSessionDisposer) {
+              newSessionDisposer = ctx.slots.inject('sidebar.session.action', () =>
+                ctx.slots.register({
+                  name: 'sidebar.session.action',
+                  id: 'local-brand-hide-new-session',
+                  priority: -1,
+                }, HiddenNewSessionAction)
+              )
+            } else if (showNewSession && newSessionDisposer) {
+              const dispose = newSessionDisposer
+              newSessionDisposer = null
+              try { dispose() } catch {}
+            }
+          }
+          reconcileNewSessionHider = applyNewSessionHider
+          applyNewSessionHider(true)
+          if (typeof window !== 'undefined' && typeof window.desktopShell?.getBrandSettings === 'function') {
+            void window.desktopShell.getBrandSettings()
+              .then(s => { if (s && typeof s.showNewSession === 'boolean') applyNewSessionHider(s.showNewSession) })
+              .catch(() => {})
+          }
+
           disposers.push(ctx.slots.inject('sidebar.brand.mark', () =>
             ctx.slots.inject('sidebar.brand.name', function* () {
               yield ctx.slots.register({ name: 'sidebar.brand.mark' }, BrandMark)
@@ -430,8 +630,8 @@ html[data-local-frameless] .local-brand-dragbar {
                 name: 'settings.section',
                 id: 'brand-desktop',
                 order: 84,
-                label: () => '桌面端更新',
-              }, DesktopUpdateSection)
+                label: () => '桌面端设置',
+              }, DesktopSettingsSection)
             ))
             disposers.push(ctx.slots.inject('settings.section.icon', () =>
               ctx.slots.register({
@@ -441,11 +641,17 @@ html[data-local-frameless] .local-brand-dragbar {
             ))
           }
           return () => {
+            disposed = true
+            reconcileNewSessionHider = () => {}
+            if (newSessionDisposer) {
+              try { newSessionDisposer() } catch {}
+              newSessionDisposer = null
+            }
             for (const dispose of disposers.reverse()) {
               try { dispose() } catch {}
             }
           }
-        }, 'local-brand: sidebar, hero branding & desktop updates')
+        }, 'local-brand: sidebar, hero branding & desktop settings')
       },
     }
   },
