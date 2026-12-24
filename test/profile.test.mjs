@@ -26,12 +26,12 @@ test('ensureProfile defaults brand-ui.patch.yml to enabled and persists toggles'
   withTempDirs(({ dshHome, pluginDir, brandPluginDir }) => {
     const res = ensureProfile({
       dshHome,
-      profileName: 'desktop',
+      profileName: 'dsh-desktop',
       pluginDir,
       brandPluginDir,
     })
 
-    assert.equal(res.profile, 'desktop')
+    assert.equal(res.profile, 'dsh-desktop')
     assert.deepEqual(res.patchFiles, [
       path.join(brandPluginDir, 'cordis.patch.yml'),
       path.join(res.profileDir, 'brand-ui.patch.yml'),
@@ -50,7 +50,7 @@ test('ensureProfile defaults brand-ui.patch.yml to enabled and persists toggles'
     assert.deepEqual(updated, readBrandSettings(dshHome))
     ensureProfile({
       dshHome,
-      profileName: 'desktop',
+      profileName: 'dsh-desktop',
       pluginDir,
       brandPluginDir,
     })

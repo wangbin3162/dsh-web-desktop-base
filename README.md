@@ -42,7 +42,7 @@ flowchart TB
     Brand["@local/brand\n品牌 slot / 禁用官方入口与遥测"]
   end
 
-  Main -- "spawn (--profile desktop --patch ... --port 0)" --> DSH
+  Main -- "spawn (--profile dsh-desktop --patch ... --port 0)" --> DSH
   DSH --> Bundles
   DSH --> Patch
   Patch --> Brand
@@ -129,7 +129,7 @@ pnpm build:win       # 构建 Windows (NSIS .exe) 到 dist/
 
 ```bash
 DSH_HOME=.dsh-home node node_modules/@deepseek-ai/dsh/lib/bin.js \
-  --profile desktop \
+  --profile dsh-desktop \
   --patch plugins/brand/cordis.patch.yml \
   --dump-config
 ```
@@ -141,7 +141,7 @@ DSH_HOME=.dsh-home node node_modules/@deepseek-ai/dsh/lib/bin.js \
 | 变量名 | 默认值 | 说明 |
 | --- | --- | --- |
 | `DSH_DESKTOP_HOME` | 开发 `.dsh-home` / 打包 `userData/dsh-home` | 隔离的 `DSH_HOME` 目录 |
-| `DSH_DESKTOP_PROFILE` | `desktop` | DSH profile 名称 |
+| `DSH_DESKTOP_PROFILE` | `dsh-desktop` | DSH profile 名称 |
 | `DSH_DESKTOP_NODE` | `node` | 启动 DSH Host 的 Node 可执行路径（开发态） |
 | `DSH_DESKTOP_LOG_DIR` | 开发 `.logs` / 打包 `userData/logs` | 日志输出目录 |
 | `DSH_DESKTOP_SMOKE` | 未设置 | 设为 `1` 时执行自动冒烟验证并退出 |

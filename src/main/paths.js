@@ -70,6 +70,6 @@ export function resolvePaths() {
     logoPath,
     preloadMain: path.join(appRoot, 'src', 'preload', 'index.cjs'),
     rendererDir: path.join(appRoot, 'src', 'renderer'),
-    profileName: process.env.DSH_DESKTOP_PROFILE || 'desktop',
+    profileName: process.env.DSH_DESKTOP_PROFILE || 'dsh-desktop',
   }
 }

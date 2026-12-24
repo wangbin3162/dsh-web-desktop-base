@@ -37,7 +37,7 @@ When changing `plugins/brand/cordis.patch.yml` or `src/main/profile.js`, also ve
 
 ```bash
 DSH_HOME=.dsh-home node node_modules/@deepseek-ai/dsh/lib/bin.js \
-  --profile desktop \
+  --profile dsh-desktop \
   --patch plugins/brand/cordis.patch.yml \
   --dump-config
 ```
