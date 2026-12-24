@@ -70,8 +70,6 @@ if (!gotLock) {
       { role: 'zoomIn', label: '放大' },
       { role: 'zoomOut', label: '缩小' },
       { type: 'separator' },
-      { role: 'togglefullscreen', label: '切换全屏' },
-      { type: 'separator' },
       { role: 'minimize', label: '最小化' },
       {
         label: '隐藏到托盘',

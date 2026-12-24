@@ -46,8 +46,17 @@ html[data-local-frameless="darwin"] body {
 }
 html[data-local-frameless="darwin"] div:has(> [data-window-drag] [data-sidebar-toggle]),
 html[data-local-frameless="darwin"] div:has(> [data-window-drag] .local-brand-mark) {
+  position: relative;
   padding-top: 38px !important;
   box-sizing: border-box;
+}
+html[data-local-frameless="darwin"] div:has(> [data-window-drag] [data-sidebar-toggle])::before,
+html[data-local-frameless="darwin"] div:has(> [data-window-drag] .local-brand-mark)::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 38px;
+  -webkit-app-region: drag;
 }
 /* Use DSH header rows ([data-window-drag]) instead of a full-width fixed overlay:
  * in Electron, -webkit-app-region is geometric and ignores pointer-events: none. */
@@ -83,9 +92,6 @@ html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag
   z-index: 31;
   -webkit-app-region: no-drag;
   pointer-events: auto;
-}
-html[data-windows-titlebar][data-fullscreen] .lb-win-menubar {
-  display: none;
 }
 .lb-win-menu-btn {
   appearance: none;
