@@ -112,6 +112,139 @@ if (process.env.DSH_KEEP_OPTIONAL_NATIVES !== '1') {
   console.log(`[stage-runtime] optional native pruning done (${pruned} removed; set DSH_KEEP_OPTIONAL_NATIVES=1 to keep)`)
 }
 
+// 3c. Optimization 1: safely prune non-runtime files from dsh/node_modules
+function countFilesAndBytes(dir) {
+  let files = 0
+  let bytes = 0
+  if (!fs.existsSync(dir)) return { files, bytes }
+  const walk = (curr) => {
+    for (const entry of fs.readdirSync(curr, { withFileTypes: true })) {
+      const full = path.join(curr, entry.name)
+      if (entry.isDirectory()) {
+        walk(full)
+      } else if (entry.isFile()) {
+        files += 1
+        try { bytes += fs.statSync(full).size } catch {}
+      }
+    }
+  }
+  walk(dir)
+  return { files, bytes }
+}
+
+function packageUsesSrcAtRuntime(pkgDir) {
+  const pkgPath = path.join(pkgDir, 'package.json')
+  if (!fs.existsSync(pkgPath)) return true
+  let pkg
+  try { pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) } catch { return true }
+  const usesSrc = (v) => typeof v === 'string' && /^(\.\/)?src\//.test(v)
+  if (usesSrc(pkg.main) || usesSrc(pkg.module)) return true
+  if (typeof pkg.bin === 'string' && usesSrc(pkg.bin)) return true
+  if (pkg.bin && typeof pkg.bin === 'object') {
+    for (const v of Object.values(pkg.bin)) if (usesSrc(v)) return true
+  }
+  if (pkg.exports && typeof pkg.exports === 'object') {
+    for (const [key, val] of Object.entries(pkg.exports)) {
+      if (key === './src/*' || key === './src') continue
+      if (usesSrc(val)) return true
+      if (val && typeof val === 'object' && usesSrc(val.default)) return true
+    }
+  }
+  return false
+}
+
+function pruneRuntimeFiles(nmDir) {
+  const before = countFilesAndBytes(nmDir)
+  let removedFiles = 0
+  let removedDirs = 0
+
+  const dropDirNames = new Set(['test', 'tests', '__tests__'])
+  const dropFileRe = /(\.map|\.d\.ts|\.d\.mts|\.d\.cts|\.tsbuildinfo)$/i
+  const dropDocRe = /^(README|CHANGELOG|HISTORY|LICENSE)(\..+)?$/i
+
+  // First remove unused src/ dirs inside packages that ship lib/ or dist/ and do not reference src/ at runtime.
+  const maybePrunePackageSrc = (pkgDir) => {
+    const srcDir = path.join(pkgDir, 'src')
+    if (!fs.existsSync(srcDir)) return
+    const hasCompiled = fs.existsSync(path.join(pkgDir, 'lib')) || fs.existsSync(path.join(pkgDir, 'dist'))
+    if (!hasCompiled) return
+    if (packageUsesSrcAtRuntime(pkgDir)) return
+    fs.rmSync(srcDir, { recursive: true, force: true })
+    removedDirs += 1
+  }
+
+  for (const entry of fs.readdirSync(nmDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const full = path.join(nmDir, entry.name)
+    if (entry.name.startsWith('@')) {
+      for (const scoped of fs.readdirSync(full, { withFileTypes: true })) {
+        if (scoped.isDirectory()) maybePrunePackageSrc(path.join(full, scoped.name))
+      }
+    } else {
+      maybePrunePackageSrc(full)
+    }
+  }
+
+  // Then walk recursively to drop maps, type defs, tests, and docs.
+  const walk = (curr) => {
+    for (const entry of fs.readdirSync(curr, { withFileTypes: true })) {
+      const full = path.join(curr, entry.name)
+      if (entry.isDirectory()) {
+        if (dropDirNames.has(entry.name)) {
+          fs.rmSync(full, { recursive: true, force: true })
+          removedDirs += 1
+        } else {
+          walk(full)
+        }
+      } else if (entry.isFile()) {
+        if (dropFileRe.test(entry.name) || dropDocRe.test(entry.name)) {
+          fs.rmSync(full, { force: true })
+          removedFiles += 1
+        }
+      }
+    }
+  }
+  walk(nmDir)
+
+  const after = countFilesAndBytes(nmDir)
+  const fmtMb = (b) => `${(b / 1024 / 1024).toFixed(1)} MB`
+  console.log(
+    `[stage-runtime] pruned non-runtime files: ${before.files} -> ${after.files} files `
+    + `(${fmtMb(before.bytes)} -> ${fmtMb(after.bytes)}; removed ${removedDirs} dirs, ${removedFiles} files)`
+  )
+}
+
+pruneRuntimeFiles(path.join(dshDir, 'node_modules'))
+
+// 3d. Optimization 2: pack build/runtime/dsh into build/runtime/dsh.asar
+//     (with native binaries unpacked to dsh.asar.unpacked) to eliminate tens of
+//     thousands of loose small files during Windows NSIS install and cold boot.
+//     Set DSH_SKIP_ASAR=1 to keep loose build/runtime/dsh/ for debugging.
+if (process.env.DSH_SKIP_ASAR !== '1') {
+  const { createRequire } = await import('node:module')
+  const req = createRequire(import.meta.url)
+  const ebPkg = req.resolve('electron-builder/package.json', { paths: [root] })
+  const appBuilderPkg = req.resolve('app-builder-lib/package.json', { paths: [ebPkg] })
+  const asar = req(req.resolve('@electron/asar', { paths: [appBuilderPkg] }))
+
+  const dshAsarPath = path.join(runtimeDir, 'dsh.asar')
+  fs.rmSync(dshAsarPath, { force: true })
+  fs.rmSync(`${dshAsarPath}.unpacked`, { recursive: true, force: true })
+
+  console.log(`[stage-runtime] packing ${dshDir} -> ${dshAsarPath} ...`)
+  await asar.createPackageWithOptions(dshDir, dshAsarPath, {
+    // Unpack native binaries, prebuilds, and spawn helpers so OS dynamic loaders & spawn can execute them directly.
+    unpack: '{**/*.node,**/*.dll,**/*.dylib,**/*.so,**/*.exe,**/spawn-helper,**/node-pty/prebuilds/**,**/node-pty/third_party/**}',
+  })
+  fs.rmSync(dshDir, { recursive: true, force: true })
+  const asarSizeMb = (fs.statSync(dshAsarPath).size / 1024 / 1024).toFixed(1)
+  const unpackedStats = countFilesAndBytes(`${dshAsarPath}.unpacked`)
+  console.log(
+    `[stage-runtime] packed dsh.asar (${asarSizeMb} MB), `
+    + `dsh.asar.unpacked (${unpackedStats.files} files, ${(unpackedStats.bytes / 1024 / 1024).toFixed(1)} MB)`
+  )
+}
+
 // 4. Copy electron-updater and its small pure-JS transitive deps into build/runtime/updater/node_modules
 //    so the packaged shell can load it even though app.asar excludes node_modules.
 {

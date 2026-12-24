@@ -6,7 +6,6 @@ export const APP_TITLE = 'dsh-web-desktop-base'
 export function createMainWindow(paths, { onOpenExternal } = {}) {
   const hasIcon = paths.logoPath && fs.existsSync(paths.logoPath)
   const isMac = process.platform === 'darwin'
-  const isWin = process.platform === 'win32'
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -21,16 +20,7 @@ export function createMainWindow(paths, { onOpenExternal } = {}) {
           titleBarStyle: 'hiddenInset',
           trafficLightPosition: { x: 14, y: 14 },
         }
-      : isWin
-        ? {
-            titleBarStyle: 'hidden',
-            titleBarOverlay: {
-              color: '#00000000',
-              symbolColor: '#20304a',
-              height: 36,
-            },
-          }
-        : {}),
+      : {}),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,

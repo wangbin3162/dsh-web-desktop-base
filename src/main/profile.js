@@ -79,12 +79,35 @@ const CORDIS_PATCH_YML = `# Your patch layer for this dsh profile, applied after
     transcriptView: standard
 `
 
+function removeLinkOrDir(targetPath) {
+  let stat
+  try {
+    stat = fs.lstatSync(targetPath)
+  } catch {
+    return
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      fs.unlinkSync(targetPath)
+    } catch (err) {
+      // On Windows, removing a directory junction can require rmdirSync without recursive deletion.
+      if (err?.code === 'EISDIR' || err?.code === 'EPERM') {
+        try { fs.rmdirSync(targetPath) } catch {}
+      } else if (err?.code !== 'ENOENT') {
+        throw err
+      }
+    }
+    return
+  }
+  fs.rmSync(targetPath, { recursive: true, force: true })
+}
+
 function linkPlugin(profileDir, packageName, folderName, pluginDir, log = () => {}) {
   const targetDir = path.join(profileDir, 'node_modules', '@local')
   const linkPath = path.join(targetDir, folderName)
   fs.mkdirSync(targetDir, { recursive: true })
   try {
-    fs.rmSync(linkPath, { recursive: true, force: true })
+    removeLinkOrDir(linkPath)
   } catch {}
   fs.symlinkSync(pluginDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
   log(`linked plugin ${packageName} -> ${linkPath}`)

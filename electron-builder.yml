@@ -13,20 +13,9 @@ extraResources:
     to: runtime
     filter:
       - '**/*'
-      - '!dsh/node_modules/**/*.map'
-      - '!dsh/node_modules/**/*.d.ts'
-      - '!dsh/node_modules/**/*.d.mts'
-      - '!dsh/node_modules/**/*.d.cts'
-      - '!dsh/node_modules/**/*.tsbuildinfo'
-      - '!dsh/node_modules/**/README*'
-      - '!dsh/node_modules/**/CHANGELOG*'
-      - '!dsh/node_modules/**/HISTORY*'
-      - '!dsh/node_modules/**/LICENSE*'
-      - '!dsh/node_modules/**/test/**'
-      - '!dsh/node_modules/**/tests/**'
-      - '!dsh/node_modules/**/__tests__/**'
   - from: assets/logo.png
     to: assets/logo.png
+electronDist: node_modules/electron/dist
 electronDownload:
   mirror: https://npmmirror.com/mirrors/electron/
 mac:

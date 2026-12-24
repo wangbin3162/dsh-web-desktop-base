@@ -37,7 +37,9 @@ export function resolvePaths() {
       nodeBin = process.execPath
       useElectronAsNode = true
     }
-    dshBin = path.join(resourcesRoot, 'runtime', 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+    const dshAsarBin = path.join(resourcesRoot, 'runtime', 'dsh.asar', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+    const dshLooseBin = path.join(resourcesRoot, 'runtime', 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+    dshBin = fs.existsSync(dshAsarBin) ? dshAsarBin : dshLooseBin
   } else {
     nodeBin = process.env.DSH_DESKTOP_NODE || 'node'
     dshBin = require.resolve('@deepseek-ai/dsh/lib/bin.js')

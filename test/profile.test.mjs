@@ -77,5 +77,9 @@ test('ensureProfile defaults brand-ui.patch.yml to enabled and persists toggles'
     const pkg = JSON.parse(fs.readFileSync(path.join(res.profileDir, 'package.json'), 'utf8'))
     assert.ok(pkg.dsh.profile.bundles.includes('@local/open-browser'))
     assert.ok(!pkg.dsh.profile.bundles.includes('@local/brand'))
+
+    // Re-running ensureProfile must preserve files inside linked plugin directories.
+    assert.equal(fs.existsSync(path.join(pluginDir, 'package.json')), true)
+    assert.equal(fs.existsSync(path.join(brandPluginDir, 'cordis.patch.yml')), true)
   })
 })
