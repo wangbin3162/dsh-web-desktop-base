@@ -4,7 +4,7 @@ import fs from 'node:fs'
 export const APP_TITLE = 'dsh-web-desktop-base'
 export const WINDOWS_TITLEBAR_HEIGHT = 36
 
-export function createMainWindow(paths, { onOpenExternal, shouldHideOnClose } = {}) {
+export function createMainWindow(paths, { onOpenExternal, shouldHideOnClose, browserBridge, windowHooks = [] } = {}) {
   const hasIcon = paths.logoPath && fs.existsSync(paths.logoPath)
   const isMac = process.platform === 'darwin'
   const isWin = process.platform === 'win32'
@@ -38,7 +38,6 @@ export function createMainWindow(paths, { onOpenExternal, shouldHideOnClose } = 
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
-      // The built-in open-browser plugin creates a <webview> guest for in-app browsing.
       webviewTag: true,
       preload: paths.preloadMain,
     },
@@ -79,17 +78,25 @@ export function createMainWindow(paths, { onOpenExternal, shouldHideOnClose } = 
 
   win.once('ready-to-show', () => win.show())
 
-  // Hardening for the plugin-created <webview>: no Node, no preload, sandboxed guest.
-  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    delete webPreferences.preload
-    webPreferences.nodeIntegration = false
-    webPreferences.contextIsolation = true
-    webPreferences.sandbox = true
-    const src = String(params.src || '')
-    if (src && !/^https?:\/\//i.test(src) && src !== 'about:blank') {
-      event.preventDefault()
-    }
-  })
+  // Hardening for plugin/sidebar <webview> guests: managed by core windowHooks / browserBridge when provided.
+  const hooks = Array.isArray(windowHooks) ? windowHooks.filter((fn) => typeof fn === 'function') : []
+  if (hooks.length > 0) {
+    for (const hook of hooks) hook(win)
+  } else if (browserBridge) {
+    browserBridge.attachOwner(win.webContents)
+  } else {
+    win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+      delete webPreferences.preload
+      webPreferences.nodeIntegration = false
+      webPreferences.contextIsolation = true
+      webPreferences.sandbox = true
+      webPreferences.webSecurity = true
+      const src = String(params.src || '')
+      if (src && !/^https?:\/\//i.test(src) && src !== 'about:blank') {
+        event.preventDefault()
+      }
+    })
+  }
 
   // dsh UI may contain external links; keep them out of the app window.
   win.webContents.setWindowOpenHandler(({ url }) => {

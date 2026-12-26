@@ -1,0 +1,5 @@
+# Guard DSH Host lifecycle: exit cleanly when parent Electron closes stdin pipe.
+- insert:
+    - id: stdin-guard
+      name: '@local/stdin-guard'
+      config: {}

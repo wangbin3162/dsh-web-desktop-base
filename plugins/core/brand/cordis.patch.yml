@@ -32,6 +32,11 @@
 # Official management entries are controlled dynamically via brand-ui.patch.yml
 # from the "桌面端设置" panel (showAgentPresets / showSchedules / showSidebarPlugins).
 
+# Default UI locale to Simplified Chinese
+- id: locale
+  config:
+    preference: 'zh'
+
 # Suppress official 0.2 preview welcome modal on first launch
 - id: ui-settings-general
   config:

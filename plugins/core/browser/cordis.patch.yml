@@ -1,0 +1,3 @@
+# Enable official right-sidebar browser (uses native Electron <webview> via window.dshDesktop.browser)
+- id: ui-sidebar-browser
+  disabled: false

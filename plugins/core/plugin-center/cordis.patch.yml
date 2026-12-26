@@ -1,0 +1,5 @@
+# Core plugin center: multi-plugin hot updater and "扩展与插件" settings section.
+- insert:
+    - id: plugin-center
+      name: '@local/plugin-center'
+      config: {}

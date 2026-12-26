@@ -2,9 +2,19 @@ import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, session, 
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolvePaths } from './paths.js'
-import { ensureProfile, readBrandSettings, writeBrandSettings } from './profile.js'
+import { ensureProfile } from './profile.js'
 import { startDshHost, stopDshHost, stopDshHostAsync } from './host.js'
+import {
+  cleanupAllStalePluginDirs,
+  computeRollbackTargets,
+  discoverBuiltinPlugins,
+  loadLastGood,
+  markVersionFailed,
+  resolveAllActivePlugins,
+  saveLastGood,
+} from './plugin-manager.js'
 import { createDesktopUpdater } from './updater.js'
+import { loadCorePlugins } from './core-loader.js'
 import { createMainWindow, APP_TITLE } from './window.js'
 
 app.setName(APP_TITLE)
@@ -18,7 +28,10 @@ if (!gotLock) {
   let tray = null
   let host = null
   let hostUrl = null
+  let builtinPlugins = []
+  let activePluginMap = {}
   let desktopUpdater = null
+  let coreLoader = null
   let restarting = false
   let restartingPromise = null
   let quitting = false
@@ -43,6 +56,7 @@ if (!gotLock) {
     if (hostUrl) {
       mainWindow = createMainWindow(paths, {
         shouldHideOnClose: () => !quitting,
+        windowHooks: coreLoader ? coreLoader.collectCoreWindowHooks() : [],
       })
       mainWindow.on('closed', () => { mainWindow = null })
       mainWindow.loadURL(hostUrl)
@@ -172,24 +186,194 @@ if (!gotLock) {
     }
   }
 
-  function registerIpc() {
-    ipcMain.handle('shell:app-info', () => ({
-      name: app.getName(),
-      version: app.getVersion(),
-      platform: process.platform,
-      packaged: app.isPackaged,
+  function buildHostEnv() {
+    return {
+      DSH_DESKTOP_SHELL: '1',
+      DSH_DESKTOP_PLUGINS_DIR: paths.pluginsRuntimeDir,
+      DSH_DESKTOP_PLUGIN_INDEX_URL: paths.pluginIndexUrl,
+      ...(coreLoader ? coreLoader.collectCoreHostEnv() : {}),
+    }
+  }
+
+  function summarizeActivePlugins(activeMap) {
+    return Object.values(activeMap || {}).map((item) => ({
+      id: item.id,
+      packageName: item.packageName,
+      version: item.version,
+      builtinVersion: item.builtinVersion,
+      source: item.source,
+      kind: item.kind,
+      required: Boolean(item.required),
     }))
+  }
+
+  function formatActivePluginsLog(activeMap) {
+    const items = Object.values(activeMap || {})
+    if (items.length === 0) return 'none'
+    return items.map((item) => `${item.id}@${item.version}[${item.source}]`).join(', ')
+  }
+
+  function collectKeepVersions(activeMap) {
+    const keepVersions = {}
+    for (const [id, item] of Object.entries(activeMap || {})) {
+      if (item?.source === 'hot-update' && item.version) {
+        keepVersions[id] = item.version
+      }
+    }
+    return keepVersions
+  }
+
+  async function startHostWithFallback() {
+    let rolledBack = false
+    let lastError = null
+    builtinPlugins = discoverBuiltinPlugins({
+      extensionsDir: paths.pluginsBuiltinRoot.extensions,
+      businessDir: paths.pluginsBuiltinRoot.business,
+    })
+    const lastGood = loadLastGood(paths.pluginsRuntimeDir)
+    const maxAttempts = Math.max(5, builtinPlugins.length + 2)
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const activeMap = resolveAllActivePlugins({
+        builtins: builtinPlugins,
+        pluginsRoot: paths.pluginsRuntimeDir,
+        log,
+      })
+      activePluginMap = activeMap
+      const profile = ensureProfile({
+        dshHome: paths.dshHome,
+        profileName: paths.profileName,
+        activePlugins: Object.values(activeMap),
+        pluginsRoot: paths.pluginsRuntimeDir,
+        brandPluginDir: paths.brandPluginDir,
+        corePluginsDir: paths.pluginsBuiltinRoot?.core,
+        log,
+      })
+      log(`profile ready at ${profile.profileDir} (${formatActivePluginsLog(activeMap)})`)
+
+      try {
+        const started = await startDshHost({
+          nodeBin: paths.nodeBin,
+          dshBin: paths.dshBin,
+          dshHome: paths.dshHome,
+          profile: paths.profileName,
+          patchFiles: profile.patchFiles,
+          extraEnv: buildHostEnv(),
+          useElectronAsNode: paths.useElectronAsNode,
+          cwd: paths.projectRoot,
+          logDir: paths.logDir,
+          log,
+        })
+        started.child.once('exit', (code, signal) => {
+          if (quitting || restarting) return
+          if (host && host.child !== started.child) return
+          log(`DSH Host exited unexpectedly (code=${code}, signal=${signal})`)
+          host = null
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            dialog.showErrorBox('工作台已停止', `DSH Host 已退出（code=${code}, signal=${signal}）。请查看日志：${paths.logDir}`)
+          }
+        })
+        host = started
+        hostUrl = started.url
+        saveLastGood(paths.pluginsRuntimeDir, activeMap)
+        cleanupAllStalePluginDirs({
+          builtins: builtinPlugins,
+          pluginsRoot: paths.pluginsRuntimeDir,
+          keepVersions: collectKeepVersions(activeMap),
+          log,
+        })
+        return { started, activePlugins: activeMap, rolledBack }
+      } catch (error) {
+        lastError = error
+        log(`DSH Host failed to start (${formatActivePluginsLog(activeMap)}): ${error?.message || error}`)
+        const targets = computeRollbackTargets({ activeMap, lastGood })
+        if (targets.length > 0) {
+          for (const target of targets) {
+            markVersionFailed(
+              paths.pluginsRuntimeDir,
+              target.id,
+              target.version,
+              error?.message || target.reason,
+            )
+            log(`marked hot-update ${target.id}@${target.version} as failed (${target.reason})`)
+          }
+          rolledBack = true
+          continue
+        }
+        throw error
+      }
+    }
+    throw lastError || new Error('DSH Host failed to start')
+  }
+
+  function restartHost() {
+    if (restartingPromise) return restartingPromise
+    restartingPromise = (async () => {
+      restarting = true
+      const splashPath = path.join(paths.rendererDir, 'splash.html')
+      try {
+        if (mainWindow && !mainWindow.isDestroyed() && fs.existsSync(splashPath)) {
+          await mainWindow.loadFile(splashPath).catch(() => {})
+        }
+        if (host) {
+          const oldChild = host.child
+          host = null
+          await stopDshHostAsync(oldChild, log)
+        }
+        const { activePlugins, rolledBack } = await startHostWithFallback()
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          await mainWindow.loadURL(hostUrl)
+        }
+        log(`restarted DSH Host (${formatActivePluginsLog(activePlugins)}) rolledBack=${rolledBack}`)
+        return {
+          ok: true,
+          activePlugins: summarizeActivePlugins(activePlugins),
+          rolledBack,
+        }
+      } catch (error) {
+        log(`restartHost failed: ${error && error.stack ? error.stack : error}`)
+        return {
+          ok: false,
+          error: error && error.message ? error.message : String(error),
+        }
+      } finally {
+        restarting = false
+        restartingPromise = null
+      }
+    })()
+    return restartingPromise
+  }
+
+  function isAuthorizedMainFrame(event) {
+    if (!event || !event.sender || !mainWindow || mainWindow.isDestroyed()) return false
+    if (event.sender.id !== mainWindow.webContents.id) return false
+    if (event.senderFrame && event.sender.mainFrame && event.senderFrame !== event.sender.mainFrame) {
+      return false
+    }
+    return true
+  }
+
+  function registerIpc() {
+    ipcMain.handle('shell:app-info', () => {
+      const summary = summarizeActivePlugins(activePluginMap)
+      const primary = summary.find((p) => p.kind === 'business') || summary[0] || null
+      return {
+        name: app.getName(),
+        version: app.getVersion(),
+        platform: process.platform,
+        packaged: app.isPackaged,
+        activePlugins: summary,
+        builtinPluginVersion: primary?.builtinVersion || null,
+        activePluginVersion: primary?.version || null,
+        activePluginSource: primary?.source || null,
+      }
+    })
+    ipcMain.handle('shell:restart-host', () => restartHost())
     ipcMain.handle('shell:update-get-status', () => desktopUpdater ? desktopUpdater.getStatus() : null)
     ipcMain.handle('shell:update-check', () => desktopUpdater ? desktopUpdater.checkForUpdates({ silent: false }) : null)
     ipcMain.handle('shell:update-download', () => desktopUpdater ? desktopUpdater.downloadUpdate() : null)
     ipcMain.handle('shell:update-install', () => desktopUpdater ? desktopUpdater.quitAndInstall() : { ok: false, reason: 'unavailable' })
     ipcMain.handle('shell:update-reveal', () => desktopUpdater ? desktopUpdater.revealDownload() : { ok: false, reason: 'unavailable' })
-    ipcMain.handle('shell:brand-settings-get', () => paths ? readBrandSettings(paths.dshHome) : null)
-    ipcMain.handle('shell:brand-settings-set', (_event, patch) => {
-      if (!paths) return null
-      return writeBrandSettings(paths.dshHome, patch)
-    })
-    ipcMain.handle('shell:restart-host', () => restartHost())
     ipcMain.handle('shell:popup-menu', (_event, menuKey, coords) => {
       if (!mainWindow || mainWindow.isDestroyed()) return
       let submenu = null
@@ -219,72 +403,6 @@ if (!gotLock) {
     })
   }
 
-  async function startHost() {
-    const profile = ensureProfile({
-      dshHome: paths.dshHome,
-      profileName: paths.profileName,
-      pluginDir: paths.pluginDir,
-      brandPluginDir: paths.brandPluginDir,
-      log,
-    })
-    log(`profile ready at ${profile.profileDir}`)
-
-    const started = await startDshHost({
-      nodeBin: paths.nodeBin,
-      dshBin: paths.dshBin,
-      dshHome: paths.dshHome,
-      profile: paths.profileName,
-      patchFiles: profile.patchFiles,
-      useElectronAsNode: paths.useElectronAsNode,
-      cwd: paths.projectRoot,
-      logDir: paths.logDir,
-      log,
-    })
-    started.child.once('exit', (code, signal) => {
-      if (quitting || restarting) return
-      if (host && host.child !== started.child) return
-      log(`DSH Host exited unexpectedly (code=${code}, signal=${signal})`)
-      host = null
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        dialog.showErrorBox('工作台已停止', `DSH Host 已退出（code=${code}, signal=${signal}）。请查看日志：${paths.logDir}`)
-      }
-    })
-    host = started
-    hostUrl = started.url
-    return started
-  }
-
-  function restartHost() {
-    if (restartingPromise) return restartingPromise
-    restartingPromise = (async () => {
-      restarting = true
-      const splashPath = path.join(paths.rendererDir, 'splash.html')
-      try {
-        if (mainWindow && !mainWindow.isDestroyed() && fs.existsSync(splashPath)) {
-          await mainWindow.loadFile(splashPath).catch(() => {})
-        }
-        if (host) {
-          const oldChild = host.child
-          host = null
-          await stopDshHostAsync(oldChild, log)
-        }
-        const started = await startHost()
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          await mainWindow.loadURL(started.url)
-        }
-        return { ok: true }
-      } catch (error) {
-        log(`restartHost failed: ${error && error.stack ? error.stack : error}`)
-        return { ok: false, error: error?.message || String(error) }
-      } finally {
-        restarting = false
-        restartingPromise = null
-      }
-    })()
-    return restartingPromise
-  }
-
-
   async function boot() {
     paths = resolvePaths()
     fs.mkdirSync(paths.logDir, { recursive: true })
@@ -299,29 +417,77 @@ if (!gotLock) {
     setupMenu()
     setupTray()
     registerIpc()
-    desktopUpdater = createDesktopUpdater({
-      app,
-      shell,
-      getMainWindow: () => mainWindow,
-      log,
-    })
-    desktopUpdater.startAutoCheck()
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(new Set(['clipboard-read', 'clipboard-write', 'notifications']).has(permission))
     })
 
+    fs.mkdirSync(paths.pluginsRuntimeDir, { recursive: true })
+    builtinPlugins = discoverBuiltinPlugins({
+      extensionsDir: paths.pluginsBuiltinRoot.extensions,
+      businessDir: paths.pluginsBuiltinRoot.business,
+    })
+    cleanupAllStalePluginDirs({
+      builtins: builtinPlugins,
+      pluginsRoot: paths.pluginsRuntimeDir,
+      log,
+    })
+
+    coreLoader = await loadCorePlugins({
+      coreDir: paths.pluginsBuiltinRoot.core,
+      required: ['brand', 'browser'],
+      log: Object.assign((msg) => log(msg), {
+        info: (msg) => log(msg),
+        warn: (msg) => log(msg),
+        error: (msg) => log(msg),
+      }),
+      context: {
+        ipcMain,
+        app,
+        paths,
+        desktopVersion: app.getVersion(),
+        getMainWindow: () => mainWindow,
+        restartHost,
+        dshHome: paths.dshHome,
+        getDshHome: () => paths?.dshHome || null,
+        isAuthorizedMainFrame,
+        getHostOrigin: () => {
+          if (!hostUrl) return null
+          try { return new URL(hostUrl).origin } catch { return null }
+        },
+        getSessionFromPartition: partition => session.fromPartition(partition),
+        isAllowedOwner: sender => Boolean(
+          sender && mainWindow && !mainWindow.isDestroyed() && sender.id === mainWindow.webContents.id,
+        ),
+        sendOpenRequested: (ownerWebContents, payload) => {
+          if (ownerWebContents && !ownerWebContents.isDestroyed()) {
+            ownerWebContents.send('browser:open-requested', payload)
+          }
+        },
+      },
+    })
+    log(`core plugins loaded: ${coreLoader.loaded.join(', ')}`)
+
     mainWindow = createMainWindow(paths, {
       shouldHideOnClose: () => !quitting,
+      windowHooks: coreLoader.collectCoreWindowHooks(),
     })
     const splashPath = path.join(paths.rendererDir, 'splash.html')
     if (fs.existsSync(splashPath)) await mainWindow.loadFile(splashPath)
     mainWindow.show()
     mainWindow.on('closed', () => { mainWindow = null })
 
+    desktopUpdater = createDesktopUpdater({
+      app,
+      shell,
+      getMainWindow: () => mainWindow,
+      log,
+    })
+
     try {
-      await startHost()
+      await startHostWithFallback()
       await mainWindow.loadURL(hostUrl)
       log('loaded DSH Web UI')
+      desktopUpdater.startAutoCheck()
       if (process.env.DSH_DESKTOP_SMOKE === '1') await runSmokeTest()
     } catch (error) {
       log(`boot failed: ${error && error.stack ? error.stack : error}`)
@@ -334,44 +500,48 @@ if (!gotLock) {
   async function runSmokeTest() {
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
     try {
-      await delay(2500)
-      const initial = await mainWindow.webContents.executeJavaScript(`(() => {
-        const navButton = document.querySelector('nav button[aria-label="打开浏览器"]')
-        const newSession = Array.from(document.querySelectorAll('button')).find(el => (el.textContent || '').includes('新会话'))
-        const rect = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left) } }
+      const consoleErrors = []
+      const onConsole = (_e, level, message) => {
+        if (level >= 2) consoleErrors.push({ level, message: String(message).slice(0, 300) })
+      }
+      mainWindow.webContents.on('console-message', onConsole)
+      await delay(3500)
+      mainWindow.webContents.removeListener('console-message', onConsole)
+      const state = await mainWindow.webContents.executeJavaScript(`(() => {
+        const brandName = document.querySelector('.local-brand-name')
+        const allButtons = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+          .map(el => ({
+            tag: el.tagName.toLowerCase(),
+            text: (el.textContent || '').trim().slice(0, 40),
+            aria: el.getAttribute('aria-label') || '',
+            visible: el.offsetParent !== null,
+          }))
+          .filter(b => b.visible && (b.text || b.aria))
+        const labelMatches = (b, words) => words.some(w => b.text.includes(w) || b.aria.includes(w))
+        const hasNewSession = allButtons.some(b => b.text === '新会话' || b.aria === '新会话')
+        const hasPluginsEntry = allButtons.some(b => b.text === '插件' || b.aria === '插件' || b.text === 'Plugins' || b.aria === 'Plugins')
+        const hasSchedulesEntry = allButtons.some(b => b.text === '定时任务' || b.aria === '定时任务' || b.text === 'Schedules' || b.aria === 'Schedules')
+        const hasPresetsEntry = allButtons.some(b => b.text === '预设' || b.text === 'Agent 预设' || b.text === 'Agent Presets')
         return {
-          buttonFound: Boolean(navButton),
-          buttonText: navButton ? (navButton.textContent || '').trim() : '',
-          buttonRect: rect(navButton),
-          newSessionRect: rect(newSession),
-          inSidebarNav: Boolean(navButton && navButton.closest('nav')),
+          title: document.title,
+          brandText: brandName ? (brandName.textContent || '').trim() : '',
+          hasNewSession,
+          hasPluginsEntry,
+          hasSchedulesEntry,
+          hasPresetsEntry,
         }
       })()`)
-      console.log('SMOKE_SIDEBAR_BUTTON=' + JSON.stringify(initial))
-      const clicked = await mainWindow.webContents.executeJavaScript(`(() => {
-        const btn = document.querySelector('nav button[aria-label="打开浏览器"]')
-        if (!btn) return false
-        btn.click()
-        return true
-      })()`)
-      await delay(2600)
-      const panel = await mainWindow.webContents.executeJavaScript(`(() => {
-        const root = document.querySelector('[data-open-browser-panel]')
-        const view = document.querySelector('[data-open-browser-view]')
-        const address = document.querySelector('[data-open-browser-address]')
-        return {
-          panelMounted: Boolean(root),
-          hasView: Boolean(view),
-          viewTag: view ? view.tagName.toLowerCase() : null,
-          viewSrc: view ? (view.src || view.getAttribute('src') || '') : '',
-          address: address ? address.value : '',
-        }
-      })()`)
-      console.log('SMOKE_INTERNAL_PANEL=' + JSON.stringify(panel))
+      console.log('SMOKE_CONSOLE_ERRORS=' + JSON.stringify(consoleErrors))
+      console.log('SMOKE_STATE=' + JSON.stringify(state))
       const windowCount = BrowserWindow.getAllWindows().length
       console.log('SMOKE_WINDOW_COUNT=' + windowCount)
-      const belowNewSession = Boolean(initial.buttonRect && initial.newSessionRect && initial.buttonRect.top > initial.newSessionRect.top)
-      const pass = Boolean(clicked && initial.buttonFound && initial.inSidebarNav && belowNewSession && panel.panelMounted && panel.hasView && windowCount === 1)
+      const pass = Boolean(
+        state.brandText.startsWith('dsh-web-desktop-base')
+        && !state.hasNewSession
+        && !state.hasSchedulesEntry
+        && !state.hasPresetsEntry
+        && windowCount === 1
+      )
       console.log('SMOKE_RESULT=' + (pass ? 'PASS' : 'FAIL'))
     } catch (error) {
       console.log('SMOKE_ERROR=' + (error && error.stack ? error.stack : error))
@@ -411,6 +581,13 @@ if (!gotLock) {
     if (desktopUpdater) {
       desktopUpdater.dispose()
       desktopUpdater = null
+    }
+    if (coreLoader) {
+      const loader = coreLoader
+      coreLoader = null
+      loader.disposeAll().catch((err) => {
+        log(`coreLoader dispose failed: ${err?.message || err}`)
+      })
     }
     if (host) {
       stopDshHost(host.child, log)

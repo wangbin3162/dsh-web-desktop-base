@@ -1,0 +1,24 @@
+{
+  "name": "@local/stdin-guard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Exits DSH Host cleanly when parent Electron closes the stdin pipe.",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "main.js",
+    "index.js",
+    "cordis.patch.yml"
+  ],
+  "desktop": {
+    "kind": "core"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

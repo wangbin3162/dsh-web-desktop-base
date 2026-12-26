@@ -1,21 +1,22 @@
 {
-  "name": "@local/open-browser",
+  "name": "@local/plugin-center",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Adds an Open Browser button to the DSH sidebar footer that opens the Electron internal browser window.",
+  "description": "Core plugin center: multi-plugin hot updater and \"扩展与插件\" settings section.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
-    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
     "client.js",
-    "cordis.patch.yml",
-    "locale"
+    "cordis.patch.yml"
   ],
+  "desktop": {
+    "kind": "core"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -24,7 +25,8 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-sidebar"
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-general"
       ]
     }
   }

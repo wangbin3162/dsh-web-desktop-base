@@ -10,10 +10,13 @@
     "start": "node scripts/dev.mjs",
     "smoke": "DSH_DESKTOP_SMOKE=1 node scripts/dev.mjs",
     "stage:runtime": "node scripts/stage-runtime.mjs",
+    "build:preload": "node scripts/build-preload.mjs",
+    "pack:plugin": "node scripts/pack-plugin.mjs",
+    "pack:plugins-index": "node scripts/gen-plugins-index.mjs",
     "build:dir": "pnpm stage:runtime && electron-builder --dir",
     "build:mac": "pnpm stage:runtime && electron-builder --mac",
     "build:win": "pnpm stage:runtime && electron-builder --win",
-    "check": "node --check src/main/main.js && node --check src/main/paths.js && node --check src/main/profile.js && node --check src/main/updater.js && node --check src/main/host.js && node --check src/main/window.js && node --check scripts/dev.mjs && node --check scripts/stage-runtime.mjs && node --check plugins/open-browser/index.js && node --check plugins/open-browser/client.js && node --check plugins/brand/index.js && node --check plugins/brand/client.js",
+    "check": "node --check src/main/main.js && node --check src/main/paths.js && node --check src/main/profile.js && node --check src/main/plugin-manager.js && node --check src/main/updater.js && node --check src/main/host.js && node --check src/main/window.js && node --check src/main/core-loader.js && node --check src/preload/base.cjs && node --check src/preload/index.cjs && node --check scripts/build-preload.mjs && node --check scripts/dev.mjs && node --check scripts/stage-runtime.mjs && node --check scripts/pack-plugin.mjs && node --check scripts/gen-plugins-index.mjs && node --check plugins/core/brand/index.js && node --check plugins/core/brand/client.js && node --check plugins/core/brand/main.js && node --check plugins/core/brand/preload.cjs && node --check plugins/core/browser/main.js && node --check plugins/core/browser/preload.cjs && node --check plugins/core/stdin-guard/main.js && node --check plugins/core/stdin-guard/index.js && node --check plugins/core/plugin-center/main.js && node --check plugins/core/plugin-center/updater.js && node --check plugins/core/plugin-center/index.js && node --check plugins/core/plugin-center/client.js && node --check plugins/core/plugin-center/preload.cjs && node --check plugins/extensions/recycle/index.js && node --check plugins/extensions/recycle/client.js",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

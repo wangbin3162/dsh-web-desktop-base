@@ -2,12 +2,16 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildPreload } from './build-preload.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const runtimeDir = path.join(root, 'build', 'runtime')
 const dshDir = path.join(runtimeDir, 'dsh')
 const pluginsDestDir = path.join(runtimeDir, 'plugins')
 const skipInstall = process.argv.includes('--skip-install')
+
+const preloadResult = buildPreload({ rootDir: root })
+console.log(`[stage-runtime] built preload (${preloadResult.parts.join(' + ')}) -> ${preloadResult.outPath}`)
 
 const rootPkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const dshDeps = {}
@@ -24,7 +28,7 @@ function copyDirClean(src, dest) {
     recursive: true,
     filter: source => {
       const base = path.basename(source)
-      return base !== 'node_modules' && base !== '.DS_Store'
+      return base !== 'node_modules' && base !== 'dist' && base !== '.DS_Store'
     },
   })
 }
@@ -34,15 +38,19 @@ fs.rmSync(runtimeDir, { recursive: true, force: true })
 fs.mkdirSync(dshDir, { recursive: true })
 fs.mkdirSync(pluginsDestDir, { recursive: true })
 
-// 1. Copy built-in plugins
-for (const pluginName of ['brand', 'open-browser']) {
-  const src = path.join(root, 'plugins', pluginName)
-  const dest = path.join(pluginsDestDir, pluginName)
-  if (!fs.existsSync(src)) {
-    throw new Error(`Built-in plugin directory not found: ${src}`)
+// 1. Copy built-in plugins by category (core / extensions / business)
+for (const category of ['core', 'extensions', 'business']) {
+  const categorySrc = path.join(root, 'plugins', category)
+  const categoryDest = path.join(pluginsDestDir, category)
+  fs.mkdirSync(categoryDest, { recursive: true })
+  if (!fs.existsSync(categorySrc)) continue
+  for (const entry of fs.readdirSync(categorySrc, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const src = path.join(categorySrc, entry.name)
+    const dest = path.join(categoryDest, entry.name)
+    console.log(`[stage-runtime] copying plugin ${category}/${entry.name}`)
+    copyDirClean(src, dest)
   }
-  console.log(`[stage-runtime] copying plugin ${pluginName}`)
-  copyDirClean(src, dest)
 }
 
 // 2. Write minimal runtime package.json for DSH Host
@@ -165,6 +173,10 @@ function packageUsesSrcAtRuntime(pkgDir) {
 }
 
 function pruneRuntimeFiles(nmDir) {
+  if (!fs.existsSync(nmDir)) {
+    console.log(`[stage-runtime] skipping non-runtime file pruning (${nmDir} not present)`)
+    return
+  }
   const before = countFilesAndBytes(nmDir)
   let removedFiles = 0
   let removedDirs = 0

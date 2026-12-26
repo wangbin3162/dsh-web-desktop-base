@@ -1,20 +1,24 @@
 {
-  "name": "@local/brand",
+  "name": "@local/recycle",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Replaces DSH official brand mark, wordmark, and hero artwork for dsh-web-desktop-base.",
+  "description": "归档会话回收站：支持会话摘要预览、批量恢复与安全彻底删除。",
+  "desktop": {
+    "kind": "extension",
+    "required": false,
+    "requires": {},
+    "minDesktopVersion": "0.1.0"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
-    "./assets/*": "./assets/*",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
     "client.js",
-    "cordis.patch.yml",
-    "assets"
+    "cordis.patch.yml"
   ],
   "dsh": {
     "bundle": {
@@ -24,8 +28,7 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   }

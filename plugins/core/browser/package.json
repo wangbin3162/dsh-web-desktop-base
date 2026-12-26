@@ -1,0 +1,23 @@
+{
+  "name": "@local/browser",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Manages DSH sidebar browser <webview> leases, isolated partitions, and guest security policies.",
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "main.js",
+    "preload.cjs",
+    "cordis.patch.yml"
+  ],
+  "desktop": {
+    "kind": "core"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -45,13 +45,26 @@ export function resolvePaths() {
     dshBin = require.resolve('@deepseek-ai/dsh/lib/bin.js')
   }
 
-  const pluginDir = isPackaged
-    ? path.join(resourcesRoot, 'runtime', 'plugins', 'open-browser')
-    : path.join(projectRoot, 'plugins', 'open-browser')
+  const pluginsBuiltinRoot = isPackaged
+    ? {
+        core: path.join(resourcesRoot, 'runtime', 'plugins', 'core'),
+        extensions: path.join(resourcesRoot, 'runtime', 'plugins', 'extensions'),
+        business: path.join(resourcesRoot, 'runtime', 'plugins', 'business'),
+      }
+    : {
+        core: path.join(projectRoot, 'plugins', 'core'),
+        extensions: path.join(projectRoot, 'plugins', 'extensions'),
+        business: path.join(projectRoot, 'plugins', 'business'),
+      }
 
-  const brandPluginDir = isPackaged
-    ? path.join(resourcesRoot, 'runtime', 'plugins', 'brand')
-    : path.join(projectRoot, 'plugins', 'brand')
+  const pluginsRuntimeDir = process.env.DSH_DESKTOP_PLUGINS_DIR
+    || (isPackaged
+      ? path.join(app.getPath('userData'), 'plugins')
+      : path.join(dshHome, 'plugins'))
+
+  const pluginIndexUrl = process.env.DSH_DESKTOP_PLUGIN_INDEX_URL || ''
+
+  const brandPluginDir = path.join(pluginsBuiltinRoot.core, 'brand')
 
   const logoPath = isPackaged
     ? path.join(resourcesRoot, 'assets', 'logo.png')
@@ -67,7 +80,9 @@ export function resolvePaths() {
     nodeBin,
     dshBin,
     useElectronAsNode,
-    pluginDir,
+    pluginsBuiltinRoot,
+    pluginsRuntimeDir,
+    pluginIndexUrl,
     brandPluginDir,
     logoPath,
     preloadMain: path.join(appRoot, 'src', 'preload', 'index.cjs'),

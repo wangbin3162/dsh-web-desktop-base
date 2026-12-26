@@ -1,4 +1,0 @@
-- insert:
-    - id: open-browser
-      name: '@local/open-browser'
-      config: {}
