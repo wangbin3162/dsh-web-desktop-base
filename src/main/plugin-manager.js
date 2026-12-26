@@ -64,6 +64,14 @@ export function isNewerVersion(candidate, baseline) {
   return compareVersions(candidate, baseline) > 0
 }
 
+export function resolvePluginHotUpdate(desktop, kind = '') {
+  if (typeof desktop?.hotUpdate === 'boolean') return desktop.hotUpdate
+  const effectiveKind = typeof kind === 'string' && kind.trim()
+    ? kind.trim()
+    : (typeof desktop?.kind === 'string' ? desktop.kind.trim() : '')
+  return effectiveKind === 'business'
+}
+
 function normalizeDesktopMeta(raw) {
   const desktop = isPlainObject(raw) ? raw : {}
   const requires = {}
@@ -82,11 +90,29 @@ function normalizeDesktopMeta(raw) {
   const kind = typeof desktop.kind === 'string' && desktop.kind.trim()
     ? desktop.kind.trim()
     : ''
+  const hotUpdate = typeof desktop.hotUpdate === 'boolean' ? desktop.hotUpdate : null
   return {
     kind,
     required: Boolean(desktop.required),
+    hotUpdate,
     requires,
     minDesktopVersion,
+  }
+}
+
+function readZhLocaleMeta(dir) {
+  try {
+    const zhPath = path.join(dir, 'locale', 'zh.json')
+    if (!fs.existsSync(zhPath)) return null
+    const parsed = JSON.parse(fs.readFileSync(zhPath, 'utf8'))
+    const meta = isPlainObject(parsed?.meta) ? parsed.meta : null
+    if (!meta) return null
+    return {
+      title: typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : null,
+      description: typeof meta.description === 'string' && meta.description.trim() ? meta.description.trim() : null,
+    }
+  } catch {
+    return null
   }
 }
 
@@ -97,12 +123,20 @@ export function readPluginManifest(dir) {
     const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
     if (!isPlainObject(parsed)) return null
     const name = typeof parsed.name === 'string' ? parsed.name.trim() : ''
+    const zhMeta = readZhLocaleMeta(dir)
+    const displayName = typeof parsed.displayName === 'string' && parsed.displayName.trim()
+      ? parsed.displayName.trim()
+      : (typeof parsed.desktop?.title === 'string' && parsed.desktop.title.trim()
+          ? parsed.desktop.title.trim()
+          : (zhMeta?.title || null))
     const version = typeof parsed.version === 'string' ? parsed.version.trim() : ''
     if (!version) return null
-    const description = typeof parsed.description === 'string' ? parsed.description.trim() : ''
+    const pkgDesc = typeof parsed.description === 'string' ? parsed.description.trim() : ''
+    const description = zhMeta?.description || pkgDesc
     const desktop = normalizeDesktopMeta(parsed.desktop)
     return {
       name,
+      displayName,
       version,
       description,
       desktop,
@@ -157,20 +191,24 @@ export function discoverBuiltinPlugins({ extensionsDir, businessDir } = {}) {
       const manifest = readPluginManifest(pluginDir)
       if (!manifest || !manifest.name) continue
       const kind = manifest.desktop.kind || source.defaultKind
+      const hotUpdate = resolvePluginHotUpdate(manifest.desktop, kind)
       found.push({
         _sortOrder: source.order,
         id: entry.name,
         packageName: manifest.name,
+        displayName: manifest.displayName,
         dir: pluginDir,
         version: manifest.version,
         description: manifest.description,
         kind,
         required: manifest.desktop.required,
+        hotUpdate,
         requires: manifest.desktop.requires,
         minDesktopVersion: manifest.desktop.minDesktopVersion,
         desktop: {
           ...manifest.desktop,
           kind,
+          hotUpdate,
         },
       })
     }
@@ -286,17 +324,32 @@ export function resolveAllActivePlugins({ builtins = [], pluginsRoot, log = () =
   const activeMap = {}
   for (const plugin of builtins) {
     if (!plugin || !plugin.id || !plugin.packageName || !plugin.dir) continue
-    const resolved = resolveActivePlugin({
-      id: plugin.id,
-      packageName: plugin.packageName,
-      builtinDir: plugin.dir,
-      pluginsRoot,
-      log,
-    })
+    const kind = plugin.kind || 'extension'
+    const hotUpdate = typeof plugin.hotUpdate === 'boolean'
+      ? plugin.hotUpdate
+      : resolvePluginHotUpdate(plugin.desktop, kind)
+    const builtinVersion = readPackageVersion(plugin.dir)
+    const resolved = hotUpdate
+      ? resolveActivePlugin({
+          id: plugin.id,
+          packageName: plugin.packageName,
+          builtinDir: plugin.dir,
+          pluginsRoot,
+          log,
+        })
+      : {
+          id: plugin.id,
+          packageName: plugin.packageName,
+          dir: plugin.dir,
+          version: builtinVersion,
+          builtinVersion,
+          source: 'builtin',
+        }
     activeMap[plugin.id] = {
       ...resolved,
-      kind: plugin.kind || 'extension',
+      kind,
       required: Boolean(plugin.required),
+      hotUpdate,
       requires: isPlainObject(plugin.requires) ? plugin.requires : {},
       minDesktopVersion: plugin.minDesktopVersion ?? null,
       description: plugin.description || '',

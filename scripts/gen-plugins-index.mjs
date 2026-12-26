@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolvePluginHotUpdate } from '../src/main/plugin-manager.js'
 import { DEFAULT_BASE_URL, normalizeBaseUrl } from './pack-plugin.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -18,7 +19,7 @@ function readJsonIfExists(filePath) {
   return JSON.parse(readFileSync(filePath, 'utf8'))
 }
 
-function scanCategory(dir, defaultKind, outDir, baseUrl) {
+function scanCategory(dir, defaultKind, outDir, baseUrl, { includeNonHotUpdate = false } = {}) {
   if (!existsSync(dir)) return []
   const entries = []
   for (const dirent of readdirSync(dir, { withFileTypes: true })) {
@@ -32,6 +33,9 @@ function scanCategory(dir, defaultKind, outDir, baseUrl) {
     const latest = readJsonIfExists(path.join(outDir, id, 'latest.json'))
 
     const kind = latest?.kind || desktop.kind || defaultKind
+    if (!includeNonHotUpdate && !resolvePluginHotUpdate(desktop, kind)) {
+      continue
+    }
     const name = latest?.name || pkg.name || `@local/${id}`
     const version = latest?.version || pkg.version || '0.0.0'
     const description = typeof latest?.description === 'string'
@@ -71,13 +75,14 @@ export function generatePluginsIndex({
   outDir = path.join(rootDir, 'dist', 'plugins'),
   extensionsDir = path.join(rootDir, 'plugins', 'extensions'),
   businessDir = path.join(rootDir, 'plugins', 'business'),
+  includeNonHotUpdate = false,
 } = {}) {
   const resolvedBaseUrl = normalizeBaseUrl(baseUrl)
   const resolvedOutDir = path.resolve(outDir)
 
   const plugins = [
-    ...scanCategory(path.resolve(extensionsDir), 'extension', resolvedOutDir, resolvedBaseUrl),
-    ...scanCategory(path.resolve(businessDir), 'business', resolvedOutDir, resolvedBaseUrl),
+    ...scanCategory(path.resolve(extensionsDir), 'extension', resolvedOutDir, resolvedBaseUrl, { includeNonHotUpdate }),
+    ...scanCategory(path.resolve(businessDir), 'business', resolvedOutDir, resolvedBaseUrl, { includeNonHotUpdate }),
   ]
 
   plugins.sort((a, b) => {

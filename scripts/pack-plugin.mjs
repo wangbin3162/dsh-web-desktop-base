@@ -13,6 +13,7 @@ import {
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateRawSync } from 'node:zlib'
+import { resolvePluginHotUpdate } from '../src/main/plugin-manager.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = path.resolve(__dirname, '..')
@@ -294,16 +295,27 @@ export function packPlugin({
   }
 }
 
-export function listPackablePluginIds(rootDir = PROJECT_ROOT) {
+export function listPackablePluginIds(rootDir = PROJECT_ROOT, { includeNonHotUpdate = false } = {}) {
   const ids = []
   for (const category of ['extensions', 'business']) {
+    const defaultKind = category === 'business' ? 'business' : 'extension'
     const dir = path.join(path.resolve(rootDir), 'plugins', category)
     if (!existsSync(dir)) continue
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-      if (existsSync(path.join(dir, entry.name, 'package.json'))) {
-        ids.push(entry.name)
+      const pkgPath = path.join(dir, entry.name, 'package.json')
+      if (!existsSync(pkgPath)) continue
+      if (!includeNonHotUpdate) {
+        try {
+          const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+          const desktop = pkg.desktop && typeof pkg.desktop === 'object' ? pkg.desktop : {}
+          const kind = desktop.kind || defaultKind
+          if (!resolvePluginHotUpdate(desktop, kind)) continue
+        } catch {
+          continue
+        }
       }
+      ids.push(entry.name)
     }
   }
   return ids

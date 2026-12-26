@@ -241,10 +241,12 @@ test('3. installAll updates multiple eligible plugins sequentially', async (t) =
   const pluginsRoot = path.join(root, 'runtime')
 
   writeBuiltinPlugin(businessDir, 'biz', { name: '@local/biz', version: '1.0.0', desktop: { kind: 'business' } })
-  writeBuiltinPlugin(extensionsDir, 'ext', { name: '@local/ext', version: '0.1.0', desktop: { kind: 'extension' } })
+  writeBuiltinPlugin(extensionsDir, 'ext', { name: '@local/ext', version: '0.1.0', desktop: { kind: 'extension', hotUpdate: true } })
+  writeBuiltinPlugin(extensionsDir, 'recycle', { name: '@local/recycle', version: '0.1.0', desktop: { kind: 'extension' } })
 
   const bizTgz = makePluginTgz({ id: 'biz', name: '@local/biz', version: '1.1.0' })
   const extTgz = makePluginTgz({ id: 'ext', name: '@local/ext', version: '0.2.0' })
+  let recycleRequested = false
 
   const server = await startMockServer({
     '/plugins/index.json': {
@@ -253,7 +255,13 @@ test('3. installAll updates multiple eligible plugins sequentially', async (t) =
       plugins: [
         { id: 'biz', name: 'Biz', kind: 'business', version: '1.1.0', manifestUrl: 'biz/latest.json' },
         { id: 'ext', name: 'Ext', kind: 'extension', version: '0.2.0', manifestUrl: 'ext/latest.json' },
+        { id: 'recycle', name: 'Recycle', kind: 'extension', version: '0.9.0', manifestUrl: 'recycle/latest.json' },
       ],
+    },
+    '/plugins/recycle/latest.json': (_req, res) => {
+      recycleRequested = true
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{}')
     },
     '/plugins/biz/latest.json': {
       format: 2,
@@ -297,7 +305,16 @@ test('3. installAll updates multiple eligible plugins sequentially', async (t) =
   })
 
   await updater.checkAll()
-  assert.equal(updater.getStatus().updateCount, 2)
+  assert.equal(recycleRequested, false)
+  const preStatus = updater.getStatus()
+  assert.equal(preStatus.updateCount, 2)
+  const recycleItem = preStatus.plugins.find((p) => p.id === 'recycle')
+  assert.equal(recycleItem.hotUpdate, false)
+  assert.equal(recycleItem.updateAvailable, false)
+
+  const blockedRecycle = await updater.installOne('recycle')
+  assert.equal(blockedRecycle.ok, false)
+  assert.match(blockedRecycle.error, /不支持单独热更新/)
 
   const summary = await updater.installAll()
   assert.equal(summary.ok, true)
@@ -315,7 +332,7 @@ test('4. sha256 mismatch rejects install without writing target directory', asyn
   const businessDir = path.join(root, 'business')
   const pluginsRoot = path.join(root, 'runtime')
 
-  writeBuiltinPlugin(extensionsDir, 'helper', { name: '@local/helper', version: '1.0.0', desktop: { kind: 'extension' } })
+  writeBuiltinPlugin(extensionsDir, 'helper', { name: '@local/helper', version: '1.0.0', desktop: { kind: 'extension', hotUpdate: true } })
   const tgz = makePluginTgz({ id: 'helper', name: '@local/helper', version: '1.1.0' })
 
   const server = await startMockServer({
@@ -364,7 +381,7 @@ test('5. tar path traversal (../evil.js) is rejected safely', async (t) => {
   const businessDir = path.join(root, 'business')
   const pluginsRoot = path.join(root, 'runtime')
 
-  writeBuiltinPlugin(extensionsDir, 'safe', { name: '@local/safe', version: '1.0.0', desktop: { kind: 'extension' } })
+  writeBuiltinPlugin(extensionsDir, 'safe', { name: '@local/safe', version: '1.0.0', desktop: { kind: 'extension', hotUpdate: true } })
   const badTgz = makePluginTgz({
     id: 'safe',
     name: '@local/safe',

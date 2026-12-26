@@ -80,6 +80,18 @@ html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag
 ):where(:not([data-window-drag-exclude] *)) {
   -webkit-app-region: no-drag;
 }
+/* Hide native sidebar "New Session" action via public sidebar.session.action slot and collapse spacing. */
+div:has(> div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) {
+  display: none !important;
+}
+div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) {
+  height: 36px !important;
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+}
+div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) + div + div [data-sidebar-scrollport] {
+  grid-template-rows: 2px max-content 2px max-content !important;
+}
 /* Windows custom caption menu bar (matches official DSH desktop layout). */
 .lb-win-menubar {
   position: fixed;
@@ -92,6 +104,9 @@ html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag
   z-index: 31;
   -webkit-app-region: no-drag;
   pointer-events: auto;
+}
+html[data-windows-titlebar]:has([data-sidebar-collapsed='true']):has([data-local-brand-hide-new-session]) {
+  --dsh-windows-menu-start: 48px;
 }
 .lb-win-menu-btn {
   appearance: none;
@@ -226,15 +241,20 @@ html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag
   border: 1px solid rgba(220, 38, 38, 0.25);
   word-break: break-word;
 }
+.lb-set-row + .lb-set-row {
+  border-top: 1px solid var(--dsw-alias-border-l1, #e5e7eb);
+}
 .lb-switch {
   position: relative;
   display: inline-flex;
   align-items: center;
+  width: 36px;
+  height: 20px;
   flex: 0 0 auto;
   cursor: pointer;
 }
 .lb-switch-disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 .lb-switch input {
@@ -250,11 +270,12 @@ html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag
   width: 36px;
   height: 20px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-border-l2, #cbd5e1);
   transition: background 150ms ease;
 }
 .lb-switch input:checked + .lb-switch-track {
-  background: var(--dsw-alias-button-info-fill, #2563eb);
+  background: var(--dsw-alias-label-primary, #18181b);
 }
 .lb-switch-thumb {
   position: absolute;
@@ -263,6 +284,7 @@ html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag
   width: 16px;
   height: 16px;
   border-radius: 50%;
+  corner-shape: round;
   background: #fff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
   transition: transform 150ms ease;
@@ -283,17 +305,21 @@ html[data-local-frameless="darwin"] :where([data-window-drag], [data-window-drag
   background: rgba(37, 99, 235, 0.08);
   border: 1px solid rgba(37, 99, 235, 0.22);
 }
-/* Hide native sidebar "New Session" action via public sidebar.session.action slot when disabled. */
-div:has(> div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) {
-  display: none !important;
+.lb-set-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--dsw-alias-border-l1, #e5e7eb);
+  background: var(--dsw-alias-bg-hover, rgba(0, 0, 0, 0.02));
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary, #6b7280);
 }
-div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) {
-  height: 36px !important;
-  padding-top: 4px !important;
-  padding-bottom: 4px !important;
-}
-div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-new-session]) + div + div [data-sidebar-scrollport] {
-  grid-template-rows: 2px max-content 2px max-content !important;
+.lb-set-subhead-hint {
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary, #9ca3af);
 }
 `
       document.head.appendChild(style)
@@ -340,29 +366,111 @@ div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-n
       })
     }
 
-    function DesktopUpdateIcon({ size = 16 }) {
-      return h('svg', {
-        viewBox: '0 0 24 24',
-        width: size,
-        height: size,
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.75,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-      },
-        h('rect', { x: 3, y: 4, width: 18, height: 12, rx: 2 }),
-        h('path', { d: 'M8 20h8' }),
-        h('path', { d: 'M12 16v4' }),
-      )
-    }
-
     function HiddenNewSessionAction() {
       return h('span', {
         'data-local-brand-hide-new-session': '1',
         hidden: true,
         style: { display: 'none' },
       })
+    }
+
+    function getVersionPanelsRegistry() {
+      if (typeof window === 'undefined') {
+        return { register: () => () => {}, list: () => [], getTotalAlerts: () => 0, notify: () => {}, subscribe: () => () => {} }
+      }
+      if (!window.__dshVersionUpdatePanels) {
+        const entries = new Map()
+        const listeners = new Set()
+        const notify = () => {
+          for (const listener of listeners) {
+            try { listener() } catch {}
+          }
+        }
+        window.__dshVersionUpdatePanels = {
+          register(id, entry) {
+            if (!id || !entry || typeof entry.component !== 'function') return () => {}
+            entries.set(id, { id, order: Number.isFinite(entry.order) ? entry.order : 50, ...entry })
+            notify()
+            return () => {
+              if (entries.get(id) === entry || entries.has(id)) {
+                entries.delete(id)
+                notify()
+              }
+            }
+          },
+          list() {
+            return Array.from(entries.values()).sort((a, b) => (a.order - b.order) || String(a.id).localeCompare(String(b.id)))
+          },
+          getTotalAlerts() {
+            let total = 0
+            for (const entry of entries.values()) {
+              if (typeof entry.getAlertCount === 'function') {
+                try { total += Number(entry.getAlertCount()) || 0 } catch {}
+              }
+            }
+            return total
+          },
+          notify,
+          subscribe(listener) {
+            listeners.add(listener)
+            return () => listeners.delete(listener)
+          },
+        }
+      }
+      return window.__dshVersionUpdatePanels
+    }
+
+    function DesktopUpdateIcon({ size = 16 }) {
+      const { useState, useEffect } = React
+      const registry = getVersionPanelsRegistry()
+      const [alertCount, setAlertCount] = useState(() => registry.getTotalAlerts())
+
+      useEffect(() => {
+        const update = () => setAlertCount(registry.getTotalAlerts())
+        update()
+        return registry.subscribe(update)
+      }, [registry])
+
+      return h('span', { style: { position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size + 'px', height: size + 'px', flex: '0 0 auto' } },
+        h('svg', {
+          viewBox: '0 0 24 24',
+          width: size,
+          height: size,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.75,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+          h('rect', { x: 2, y: 3, width: 20, height: 14, rx: 2 }),
+          h('path', { d: 'M8 21h8' }),
+          h('path', { d: 'M12 17v4' }),
+          h('path', { d: 'M12 13V7' }),
+          h('path', { d: 'M9.5 9.5L12 7l2.5 2.5' }),
+        ),
+        alertCount > 0
+          ? h('span', {
+              'aria-label': `${alertCount} 个可更新或待重启项`,
+              style: {
+                position: 'absolute',
+                top: '-3px',
+                right: '-4px',
+                minWidth: alertCount > 1 ? '14px' : '8px',
+                height: alertCount > 1 ? '14px' : '8px',
+                padding: alertCount > 1 ? '0 3px' : '0',
+                borderRadius: '999px',
+                background: 'var(--dsw-alias-state-error-primary, #dc2626)',
+                color: '#fff',
+                fontSize: '9px',
+                fontWeight: 700,
+                lineHeight: '14px',
+                textAlign: 'center',
+                boxShadow: '0 0 0 1.5px var(--dsw-alias-bg-base, #fff)',
+                pointerEvents: 'none',
+              },
+            }, alertCount > 1 ? String(alertCount) : null)
+          : null,
+      )
     }
 
     function BrandSwitch({ checked, disabled, label, onChange }) {
@@ -395,6 +503,15 @@ div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-n
       const [settingsBusy, setSettingsBusy] = useState(false)
       const [restartRequired, setRestartRequired] = useState(false)
       const [restarting, setRestarting] = useState(false)
+      const [advancedOpen, setAdvancedOpen] = useState(false)
+      const registry = getVersionPanelsRegistry()
+      const [extraPanels, setExtraPanels] = useState(() => registry.list())
+
+      useEffect(() => {
+        const update = () => setExtraPanels(registry.list())
+        update()
+        return registry.subscribe(update)
+      }, [registry])
 
       useEffect(() => {
         const shell = typeof window !== 'undefined' ? window.desktopShell : null
@@ -579,14 +696,18 @@ div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-n
       const nativeToggleRows = [
         { key: 'showAgentPresets', title: 'Agent 预设设置', desc: '在设置中显示原生 Agent 预设管理。', needsRestart: true },
         { key: 'showSchedules', title: '自动化任务入口', desc: '显示原生定时/自动化任务入口。', needsRestart: true },
-        { key: 'showSidebarPlugins', title: '侧栏「插件」入口', desc: '在左侧栏显示原生插件管理入口。', needsRestart: true },
+        { key: 'showSidebarPlugins', title: '侧栏「插件」入口', desc: '在左侧栏显示原生插件管理入口（用于安装外部主题或第三方插件）。', needsRestart: true },
         { key: 'showNewSession', title: '原生「新会话」入口', desc: '在左侧栏显示原生新会话按钮（即时生效）。', needsRestart: false },
       ]
+      const mainPanels = extraPanels.filter(panel => panel.slot !== 'advanced')
+      const advancedPanels = extraPanels.filter(panel => panel.slot === 'advanced')
+      const hasBrandToggles = Boolean(shell && typeof shell.getBrandSettings === 'function')
+      const showAdvancedCard = hasBrandToggles || advancedPanels.length > 0
 
       return h('div', { className: 'lb-settings-page' },
-        h('h2', { className: 'lb-settings-title' }, '桌面端设置'),
+        h('h2', { className: 'lb-settings-title' }, '桌面端与更新'),
         h('section', { className: 'lb-set-group' },
-          h('h3', { className: 'lb-set-group-title' }, '版本与更新'),
+          h('h3', { className: 'lb-set-group-title' }, '桌面端'),
           h('div', { className: 'lb-set-card' },
             h('div', { className: 'lb-set-row' },
               h('div', { className: 'lb-set-copy' },
@@ -603,21 +724,49 @@ div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-n
             displayError ? h('div', { className: 'lb-error-banner', role: 'alert' }, displayError) : null,
           ),
         ),
-        shell && typeof shell.getBrandSettings === 'function' ? h('section', { className: 'lb-set-group' },
-          h('h3', { className: 'lb-set-group-title' }, '原生界面入口'),
+        mainPanels.map(panel => h(panel.component, { key: panel.id })),
+        showAdvancedCard ? h('section', { className: 'lb-set-group' },
           h('div', { className: 'lb-set-card' },
-            nativeToggleRows.map(row => h('div', { key: row.key, className: 'lb-set-row' },
+            h('button', {
+              type: 'button',
+              'aria-expanded': advancedOpen,
+              onClick: () => setAdvancedOpen(v => !v),
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                width: '100%',
+                padding: '12px 16px',
+                border: 0,
+                background: 'transparent',
+                color: 'var(--dsw-alias-label-secondary, #6b7280)',
+                font: 'inherit',
+                fontSize: '13px',
+                fontWeight: 500,
+                cursor: 'pointer',
+                textAlign: 'left',
+              },
+            },
+              h('span', null, '高级选项'),
+              h('span', { 'aria-hidden': 'true', style: { fontSize: '11px' } }, advancedOpen ? '收起 ▲' : '展开 ▼'),
+            ),
+            advancedOpen ? advancedPanels.map(panel => h(panel.component, { key: panel.id })) : null,
+            advancedOpen && hasBrandToggles ? h('div', { className: 'lb-set-subhead' },
+              h('span', null, '原生界面入口'),
+              h('span', { className: 'lb-set-subhead-hint' }, '按需显示底层 DSH 入口'),
+            ) : null,
+            advancedOpen && hasBrandToggles ? nativeToggleRows.map(row => h('div', { key: row.key, className: 'lb-set-row' },
               h('div', { className: 'lb-set-copy' },
                 h('div', { className: 'lb-set-title' }, row.title),
                 h('div', { className: 'lb-set-desc' }, row.desc),
               ),
               h(BrandSwitch, {
-                checked: brandSettings ? brandSettings[row.key] === true : true,
+                checked: brandSettings ? brandSettings[row.key] === true : false,
                 disabled: settingsBusy || !brandSettings,
                 label: row.title,
                 onChange: next => void toggleBrandSetting(row.key, next, row.needsRestart),
               }),
-            )),
+            )) : null,
             restartRequired ? h('div', { className: 'lb-restart-banner', role: 'status' },
               h('span', null, '部分开关变更需要重启工作台后生效。'),
               h('button', {
@@ -736,7 +885,7 @@ div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-n
             }
           }
           reconcileNewSessionHider = applyNewSessionHider
-          applyNewSessionHider(true)
+          applyNewSessionHider(false)
           if (typeof window !== 'undefined' && typeof window.desktopShell?.getBrandSettings === 'function') {
             void window.desktopShell.getBrandSettings()
               .then(s => { if (s && typeof s.showNewSession === 'boolean') applyNewSessionHider(s.showNewSession) })
@@ -757,8 +906,8 @@ div:has(+ div > div[data-slot="sidebar.session.action"] [data-local-brand-hide-n
               ctx.slots.register({
                 name: 'settings.section',
                 id: 'brand-desktop',
-                order: 84,
-                label: () => '桌面端设置',
+                order: 999,
+                label: () => '桌面端与更新',
               }, DesktopSettingsSection)
             ))
             disposers.push(ctx.slots.inject('settings.section.icon', () =>

@@ -60,7 +60,7 @@ function createThreeMockBuiltins(tmp) {
     name: '@local/alpha',
     version: '0.2.0',
     description: 'Alpha extension',
-    desktop: { kind: 'extension', required: false, minDesktopVersion: '0.1.0' },
+    desktop: { kind: 'extension', required: false, hotUpdate: true, minDesktopVersion: '0.1.0' },
   })
   writePlugin(path.join(extensionsDir, 'beta'), {
     name: '@local/beta',
@@ -103,11 +103,13 @@ test('readPluginManifest normalizes description and desktop metadata', () => {
     const manifest = readPluginManifest(dir)
     assert.deepEqual(manifest, {
       name: '@local/ext',
+      displayName: null,
       version: '1.2.3',
       description: 'Demo ext',
       desktop: {
         kind: 'extension',
         required: true,
+        hotUpdate: null,
         requires: { '@local/alpha': '>=0.2.0' },
         minDesktopVersion: '0.2.0',
       },
@@ -121,13 +123,20 @@ test('discoverBuiltinPlugins and resolveAllActivePlugins support multi-plugin se
     const builtins = discoverBuiltinPlugins({ extensionsDir, businessDir })
     assert.deepEqual(builtins.map((b) => b.id), ['alpha', 'beta', 'gamma'])
     assert.equal(builtins[0].kind, 'extension')
+    assert.equal(builtins[0].hotUpdate, true)
+    assert.equal(builtins[1].kind, 'extension')
+    assert.equal(builtins[1].hotUpdate, false)
     assert.equal(builtins[2].kind, 'business')
     assert.equal(builtins[2].required, true)
+    assert.equal(builtins[2].hotUpdate, true)
 
-    // Hot updates: alpha has valid 0.2.5 + invalid 0.9.9 + wrong pkg 1.0.0; beta stays builtin; gamma has older 0.9.0
+    // Hot updates: alpha (explicit hotUpdate: true) has valid 0.2.5 + invalid 0.9.9 + wrong pkg 1.0.0;
+    // beta (default extension hotUpdate: false) must ignore hot-update dirs and stay builtin;
+    // gamma (business) has older 0.9.0
     writePlugin(path.join(pluginsRoot, 'alpha', '0.2.5'), { name: '@local/alpha', version: '0.2.5' })
     writePlugin(path.join(pluginsRoot, 'alpha', '0.9.9-broken'), { name: '@local/alpha', version: '0.9.9', valid: false })
     writePlugin(path.join(pluginsRoot, 'alpha', '1.0.0-wrong'), { name: '@other/alpha', version: '1.0.0' })
+    writePlugin(path.join(pluginsRoot, 'beta', '0.9.0'), { name: '@local/beta', version: '0.9.0' })
     writePlugin(path.join(pluginsRoot, 'gamma', '0.9.0'), { name: '@local/gamma', version: '0.9.0' })
     fs.mkdirSync(path.join(pluginsRoot, 'gamma', '.tmp-1.1.0-123'), { recursive: true })
 
@@ -137,6 +146,7 @@ test('discoverBuiltinPlugins and resolveAllActivePlugins support multi-plugin se
     assert.equal(activeMap.alpha.builtinVersion, '0.2.0')
     assert.equal(activeMap.beta.source, 'builtin')
     assert.equal(activeMap.beta.version, '0.1.0')
+    assert.equal(activeMap.beta.hotUpdate, false)
     assert.equal(activeMap.gamma.source, 'builtin')
     assert.equal(activeMap.gamma.version, '1.0.0')
 

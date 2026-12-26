@@ -298,11 +298,12 @@ window.__ModuleLoader__.load({
   width: 36px;
   height: 20px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-border-l2, #cbd5e1);
   transition: background 150ms ease;
 }
 .pc-switch input:checked + .pc-switch-track {
-  background: var(--dsw-alias-button-info-fill, #2563eb);
+  background: var(--dsw-alias-label-primary, #18181b);
 }
 .pc-switch-thumb {
   position: absolute;
@@ -311,6 +312,7 @@ window.__ModuleLoader__.load({
   width: 16px;
   height: 16px;
   border-radius: 50%;
+  corner-shape: round;
   background: #fff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
   transition: transform 150ms ease;
@@ -403,10 +405,16 @@ window.__ModuleLoader__.load({
 
     const store = createStatusStore()
 
+    function isHotUpdatable(plugin) {
+      if (!plugin) return false
+      if (typeof plugin.hotUpdate === 'boolean') return plugin.hotUpdate
+      return plugin.kind === 'business'
+    }
+
     function countAlerts(status) {
       const plugins = Array.isArray(status?.plugins) ? status.plugins : []
       return plugins.filter((p) => {
-        if (p.kind !== 'business' && p.kind !== 'extension') return false
+        if (!isHotUpdatable(p)) return false
         return Boolean((p.updateAvailable && !p.blockedReason) || p.pendingRestartVersion)
       }).length
     }
@@ -512,7 +520,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function makePluginCenterSection(ctx) {
+    function makePluginCenterSection(ctx, remoteBridge) {
       return function PluginCenterSection() {
         const { useState, useEffect, useCallback } = React
         const [status, setStatus] = useState(() => store.get())
@@ -528,11 +536,13 @@ window.__ModuleLoader__.load({
         const pluginsApi = typeof window !== 'undefined' ? window.desktopShell?.plugins : null
 
         const refreshBundles = useCallback(async () => {
-          const pmApi = getPluginManagerSafely(ctx)
+          const pmApi = remoteBridge.getPluginManager() || getPluginManagerSafely(ctx)
           if (!pmApi || typeof pmApi.listBundles !== 'function') return
           try {
-            const list = await pmApi.listBundles()
-            const items = Array.isArray(list) ? list : (Array.isArray(list?.bundles) ? list.bundles : [])
+            const res = await pmApi.listBundles({})
+            const items = res && res.ok === true && Array.isArray(res.value)
+              ? res.value
+              : (Array.isArray(res) ? res : (Array.isArray(res?.bundles) ? res.bundles : []))
             const next = new Map()
             for (const item of items) {
               const name = item?.name || item?.packageName || item?.id
@@ -548,37 +558,25 @@ window.__ModuleLoader__.load({
             setStatus(next)
             if (next.pendingRestartCount > 0) setBannerDismissed(false)
           })
+          const unsubRemote = remoteBridge.subscribe(() => {
+            void refreshBundles()
+          })
           if (pluginsApi && typeof pluginsApi.getStatus === 'function') {
             void pluginsApi.getStatus().then((s) => { if (s) store.set(s) }).catch(() => {})
           }
           void refreshBundles()
 
-          let unsubPm = null
-          try {
-            const remote = getRemoteSafely(ctx)
-            if (remote && typeof remote.$on === 'function') {
-              unsubPm = remote.$on('plugin-manager/changed', () => {
-                void refreshBundles()
-              })
-            } else if (typeof ctx?.on === 'function') {
-              unsubPm = ctx.on('plugin-manager/changed', () => {
-                void refreshBundles()
-              })
-            }
-          } catch {}
-
           return () => {
             unsubStore()
-            if (typeof unsubPm === 'function') {
-              try { unsubPm() } catch {}
-            }
+            unsubRemote()
           }
         }, [pluginsApi, refreshBundles])
 
-        const visiblePlugins = (Array.isArray(status?.plugins) ? status.plugins : [])
+        const allPlugins = (Array.isArray(status?.plugins) ? status.plugins : [])
           .filter((p) => p.kind === 'business' || p.kind === 'extension')
+        const visiblePlugins = allPlugins.filter(isHotUpdatable)
         const businessPlugins = visiblePlugins.filter((p) => p.kind === 'business')
-        const extensionPlugins = visiblePlugins.filter((p) => p.kind === 'extension')
+        const hotExtensionPlugins = visiblePlugins.filter((p) => p.kind === 'extension')
 
         const updateCount = visiblePlugins.filter(
           (p) => p.updateAvailable && !p.blockedReason && !p.pendingRestartVersion
@@ -648,10 +646,13 @@ window.__ModuleLoader__.load({
           if (plugin.required) return
           setActionError('')
           try {
-            let pmResult = null
-            const pmApi = getPluginManagerSafely(ctx)
-            if (pmApi && typeof pmApi.setBundleEnabled === 'function') {
-              pmResult = await pmApi.setBundleEnabled(plugin.packageName, nextEnabled)
+            const pmApi = remoteBridge.getPluginManager() || getPluginManagerSafely(ctx)
+            if (!pmApi || typeof pmApi.setBundleEnabled !== 'function') {
+              throw new Error('插件管理服务尚未就绪，请稍后重试')
+            }
+            const pmResult = await pmApi.setBundleEnabled(plugin.packageName, nextEnabled)
+            if (pmResult && pmResult.ok === false) {
+              throw new Error(pmResult.error?.message || pmResult.error?.code || '切换插件状态失败')
             }
             if (pluginsApi && typeof pluginsApi.syncEnabledState === 'function') {
               await pluginsApi.syncEnabledState(plugin.id, nextEnabled)
@@ -661,7 +662,8 @@ window.__ModuleLoader__.load({
               next.set(plugin.packageName, nextEnabled)
               return next
             })
-            if (pmResult && pmResult.application === 'restart-required') {
+            const application = pmResult?.ok === true ? pmResult.value?.application : pmResult?.application
+            if (application === 'restart-required') {
               setToggleRestartNeeded(true)
               setBannerDismissed(false)
             }
@@ -690,7 +692,7 @@ window.__ModuleLoader__.load({
 
         const renderPluginRow = (plugin) => {
           const isEnabled = plugin.required || bundleEnabledMap.get(plugin.packageName) !== false
-          const dependents = findEnabledDependentsFor(plugin, visiblePlugins, bundleEnabledMap)
+          const dependents = findEnabledDependentsFor(plugin, allPlugins, bundleEnabledMap)
           const depNames = dependents.map((d) => d.name || d.id).join('、')
           const toggleDisabled = !plugin.required && isEnabled && dependents.length > 0
           const isDownloading = Boolean(plugin.downloading) || busyIds.has(plugin.id)
@@ -701,10 +703,7 @@ window.__ModuleLoader__.load({
           return h('div', { key: plugin.id, className: 'pc-row' },
             h('div', { className: 'pc-row-info' },
               h('div', { className: 'pc-row-title-line' },
-                h('span', { className: 'pc-plugin-name' }, plugin.name || plugin.id),
-                plugin.id && plugin.id !== plugin.name
-                  ? h('span', { className: 'pc-plugin-id' }, plugin.id)
-                  : null,
+                h('span', { className: 'pc-plugin-name', title: plugin.packageName || plugin.id }, plugin.name || plugin.id),
                 h('span', {
                   className: 'pc-badge ' + (plugin.activeSource === 'hot-update' ? 'pc-badge-hot' : 'pc-badge-neutral'),
                 }, plugin.activeSource === 'hot-update' ? '热更新' : '内置'),
@@ -777,25 +776,35 @@ window.__ModuleLoader__.load({
           ? `已准备好 ${pendingRestartCount} 个插件更新，重启工作台后生效`
           : '部分插件开关变更需要重启工作台后生效'
 
-        return h('div', { className: 'pc-page' },
-          h('h2', { className: 'pc-title' }, '扩展与插件'),
-          h('div', { className: 'pc-toolbar' },
-            h('div', { className: 'pc-subtitle' }, `上次检查：${formatTime(status?.lastCheckedAt)}`),
-            h('div', { className: 'pc-header-actions' },
-              h('button', {
-                type: 'button',
-                className: 'pc-btn',
-                disabled: !pluginsApi || Boolean(status?.checking) || batchBusy,
-                onClick: () => void handleCheck(),
-              }, status?.checking ? '检查中…' : '检查更新'),
-              updateCount > 0
-                ? h('button', {
-                    type: 'button',
-                    className: 'pc-btn pc-btn-primary',
-                    disabled: !pluginsApi || batchBusy || Boolean(status?.checking),
-                    onClick: () => void handleInstallAll(),
-                  }, batchBusy ? '更新中…' : `全部更新（${updateCount}）`)
-                : null,
+        return h('div', { className: 'pc-page', style: { gap: '12px' } },
+          h('section', { className: 'pc-group' },
+            h('div', {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+              },
+            },
+              h('h3', { className: 'pc-group-title' }, '业务插件更新'),
+              h('div', { className: 'pc-header-actions' },
+                h('span', { className: 'pc-subtitle' }, `上次检查：${formatTime(status?.lastCheckedAt)}`),
+                h('button', {
+                  type: 'button',
+                  className: 'pc-btn',
+                  disabled: !pluginsApi || Boolean(status?.checking) || batchBusy,
+                  onClick: () => void handleCheck(),
+                }, status?.checking ? '检查中…' : '检查更新'),
+                updateCount > 1
+                  ? h('button', {
+                      type: 'button',
+                      className: 'pc-btn pc-btn-primary',
+                      disabled: !pluginsApi || batchBusy || Boolean(status?.checking),
+                      onClick: () => void handleInstallAll(),
+                    }, batchBusy ? '更新中…' : `全部更新（${updateCount}）`)
+                  : null,
+              ),
             ),
           ),
 
@@ -824,11 +833,17 @@ window.__ModuleLoader__.load({
             : null,
 
           visiblePlugins.length === 0
-            ? h('div', { className: 'pc-empty' }, '暂无已安装的业务插件或通用扩展')
+            ? h('div', { className: 'pc-empty' }, '暂无支持热更新的业务插件')
             : null,
 
-          renderGroup('业务插件', businessPlugins),
-          renderGroup('通用扩展', extensionPlugins),
+          hotExtensionPlugins.length > 0
+            ? h(React.Fragment, null,
+                renderGroup('业务插件', businessPlugins),
+                renderGroup('可热更扩展', hotExtensionPlugins),
+              )
+            : (businessPlugins.length > 0
+                ? h('div', { className: 'pc-card' }, businessPlugins.map(renderPluginRow))
+                : null),
 
           showRestartModal
             ? h('div', {
@@ -842,6 +857,183 @@ window.__ModuleLoader__.load({
               },
                 h('div', { className: 'pc-modal' },
                   h('h3', { id: 'pc-restart-modal-title', className: 'pc-modal-title' }, '确认重启工作台'),
+                  h('p', { className: 'pc-modal-body' }, '重启工作台将中断当前正在进行的会话，确认立即重启吗？'),
+                  h('div', { className: 'pc-modal-actions' },
+                    h('button', {
+                      type: 'button',
+                      className: 'pc-btn',
+                      disabled: restarting,
+                      onClick: () => setShowRestartModal(false),
+                    }, '取消'),
+                    h('button', {
+                      type: 'button',
+                      className: 'pc-btn pc-btn-danger',
+                      disabled: restarting,
+                      onClick: () => void handleConfirmRestart(),
+                    }, restarting ? '重启中…' : '确认重启'),
+                  ),
+                ),
+              )
+            : null,
+        )
+      }
+    }
+
+    function makeBuiltinExtensionsSection(ctx, remoteBridge) {
+      return function BuiltinExtensionsSection() {
+        const { useState, useEffect, useCallback } = React
+        const [status, setStatus] = useState(() => store.get())
+        const [bundleEnabledMap, setBundleEnabledMap] = useState(() => new Map())
+        const [toggleRestartNeeded, setToggleRestartNeeded] = useState(false)
+        const [showRestartModal, setShowRestartModal] = useState(false)
+        const [restarting, setRestarting] = useState(false)
+        const [actionError, setActionError] = useState('')
+
+        const pluginsApi = typeof window !== 'undefined' ? window.desktopShell?.plugins : null
+
+        const refreshBundles = useCallback(async () => {
+          const pmApi = remoteBridge.getPluginManager() || getPluginManagerSafely(ctx)
+          if (!pmApi || typeof pmApi.listBundles !== 'function') return
+          try {
+            const res = await pmApi.listBundles({})
+            const items = res && res.ok === true && Array.isArray(res.value)
+              ? res.value
+              : (Array.isArray(res) ? res : (Array.isArray(res?.bundles) ? res.bundles : []))
+            const next = new Map()
+            for (const item of items) {
+              const name = item?.name || item?.packageName || item?.id
+              if (!name) continue
+              next.set(name, item.enabled !== false)
+            }
+            setBundleEnabledMap(next)
+          } catch {}
+        }, [])
+
+        useEffect(() => {
+          const unsubStore = store.subscribe((next) => setStatus(next))
+          const unsubRemote = remoteBridge.subscribe(() => {
+            void refreshBundles()
+          })
+          if (pluginsApi && typeof pluginsApi.getStatus === 'function') {
+            void pluginsApi.getStatus().then((s) => { if (s) store.set(s) }).catch(() => {})
+          }
+          void refreshBundles()
+          return () => {
+            unsubStore()
+            unsubRemote()
+          }
+        }, [pluginsApi, refreshBundles])
+
+        const allPlugins = (Array.isArray(status?.plugins) ? status.plugins : [])
+          .filter((p) => p.kind === 'business' || p.kind === 'extension')
+        const builtinExtensions = allPlugins.filter((p) => !isHotUpdatable(p))
+
+        if (builtinExtensions.length === 0) return null
+
+        const handleToggle = async (plugin, nextEnabled) => {
+          if (plugin.required) return
+          setActionError('')
+          try {
+            const pmApi = remoteBridge.getPluginManager() || getPluginManagerSafely(ctx)
+            if (!pmApi || typeof pmApi.setBundleEnabled !== 'function') {
+              throw new Error('插件管理服务尚未就绪，请稍后重试')
+            }
+            const pmResult = await pmApi.setBundleEnabled(plugin.packageName, nextEnabled)
+            if (pmResult && pmResult.ok === false) {
+              throw new Error(pmResult.error?.message || pmResult.error?.code || '切换功能状态失败')
+            }
+            if (pluginsApi && typeof pluginsApi.syncEnabledState === 'function') {
+              await pluginsApi.syncEnabledState(plugin.id, nextEnabled)
+            }
+            setBundleEnabledMap((prev) => {
+              const next = new Map(prev)
+              next.set(plugin.packageName, nextEnabled)
+              return next
+            })
+            const application = pmResult?.ok === true ? pmResult.value?.application : pmResult?.application
+            if (application === 'restart-required') {
+              setToggleRestartNeeded(true)
+            }
+          } catch (err) {
+            setActionError(err?.message || String(err))
+          }
+        }
+
+        const handleConfirmRestart = async () => {
+          if (!pluginsApi || typeof pluginsApi.restartHost !== 'function' || restarting) return
+          setRestarting(true)
+          setActionError('')
+          try {
+            const res = await pluginsApi.restartHost()
+            if (res && res.ok === false) {
+              setActionError(res.error || '重启工作台失败')
+              setRestarting(false)
+              setShowRestartModal(false)
+            }
+          } catch (err) {
+            setActionError(err?.message || String(err))
+            setRestarting(false)
+            setShowRestartModal(false)
+          }
+        }
+
+        return h(React.Fragment, null,
+          h('div', { className: 'lb-set-subhead' },
+            h('span', null, '内置通用功能'),
+            h('span', { className: 'lb-set-subhead-hint' }, '随桌面端安装包一起更新'),
+          ),
+          actionError
+            ? h('div', { className: 'pc-banner pc-banner-error', style: { margin: '10px 16px 0' }, role: 'alert' }, actionError)
+            : null,
+          builtinExtensions.map((plugin) => {
+            const isEnabled = plugin.required || bundleEnabledMap.get(plugin.packageName) !== false
+            const dependents = findEnabledDependentsFor(plugin, allPlugins, bundleEnabledMap)
+            const depNames = dependents.map((d) => d.name || d.id).join('、')
+            const toggleDisabled = !plugin.required && isEnabled && dependents.length > 0
+
+            return h('div', { key: plugin.id, className: 'lb-set-row' },
+              h('div', { className: 'lb-set-copy' },
+                h('div', { className: 'lb-set-title' }, plugin.name || plugin.id),
+                plugin.description
+                  ? h('div', { className: 'lb-set-desc' }, plugin.description)
+                  : null,
+                toggleDisabled
+                  ? h('div', { className: 'pc-inline-warn' }, `被 ${depNames} 依赖，请先停用 ${depNames}`)
+                  : null,
+              ),
+              plugin.required
+                ? h('span', { className: 'pc-badge pc-badge-required' }, '必需')
+                : h(ToggleSwitch, {
+                    checked: isEnabled,
+                    disabled: toggleDisabled,
+                    title: toggleDisabled ? `被 ${depNames} 依赖，请先停用 ${depNames}` : (isEnabled ? '停用功能' : '启用功能'),
+                    label: `${plugin.name || plugin.id} 开关`,
+                    onChange: (next) => void handleToggle(plugin, next),
+                  }),
+            )
+          }),
+          toggleRestartNeeded
+            ? h('div', { className: 'lb-restart-banner', role: 'status' },
+                h('span', null, '部分内置功能开关变更需要重启工作台后生效。'),
+                h('button', {
+                  type: 'button',
+                  className: 'lb-btn lb-btn-primary',
+                  onClick: () => setShowRestartModal(true),
+                }, '立即重启'),
+              )
+            : null,
+          showRestartModal
+            ? h('div', {
+                className: 'pc-modal-backdrop',
+                role: 'dialog',
+                'aria-modal': 'true',
+                'aria-labelledby': 'pc-ext-restart-modal-title',
+                onClick: (event) => {
+                  if (event.target === event.currentTarget && !restarting) setShowRestartModal(false)
+                },
+              },
+                h('div', { className: 'pc-modal' },
+                  h('h3', { id: 'pc-ext-restart-modal-title', className: 'pc-modal-title' }, '确认重启工作台'),
                   h('p', { className: 'pc-modal-body' }, '重启工作台将中断当前正在进行的会话，确认立即重启吗？'),
                   h('div', { className: 'pc-modal-actions' },
                     h('button', {
@@ -882,21 +1074,115 @@ window.__ModuleLoader__.load({
             }
           }
 
-          const PluginCenterSection = makePluginCenterSection(ctx)
-          disposers.push(ctx.slots.inject('settings.section', () =>
-            ctx.slots.register({
-              name: 'settings.section',
-              id: 'plugin-center',
-              order: 85,
-              label: () => '扩展与插件',
-            }, PluginCenterSection)
-          ))
-          disposers.push(ctx.slots.inject('settings.section.icon', () =>
-            ctx.slots.register({
-              name: 'settings.section.icon',
-              id: 'plugin-center',
-            }, PluginCenterIcon)
-          ))
+          let injectedPmApi = null
+          const remoteListeners = new Set()
+          const notifyRemote = () => {
+            for (const fn of remoteListeners) {
+              try { fn() } catch {}
+            }
+          }
+          const remoteBridge = {
+            getPluginManager: () => injectedPmApi,
+            subscribe(fn) {
+              remoteListeners.add(fn)
+              return () => remoteListeners.delete(fn)
+            },
+          }
+
+          if (typeof ctx?.inject === 'function') {
+            ctx.inject(['remote', 'remote.pluginManager'], (scope) => {
+              scope.effect(() => {
+                injectedPmApi = scope.remote?.pluginManager || null
+                notifyRemote()
+                let off = null
+                try {
+                  if (typeof scope.remote?.$on === 'function') {
+                    off = scope.remote.$on('plugin-manager/changed', notifyRemote)
+                  }
+                } catch {}
+                return () => {
+                  if (typeof off === 'function') {
+                    try { off() } catch {}
+                  }
+                  injectedPmApi = null
+                }
+              }, 'local-plugin-center: bind remote.pluginManager')
+            })
+          }
+
+          const notifyRegistry = () => {
+            try { window.__dshVersionUpdatePanels?.notify?.() } catch {}
+          }
+          disposers.push(store.subscribe(notifyRegistry))
+
+          const PluginCenterSection = makePluginCenterSection(ctx, remoteBridge)
+          const BuiltinExtensionsSection = makeBuiltinExtensionsSection(ctx, remoteBridge)
+          if (typeof window !== 'undefined') {
+            if (!window.__dshVersionUpdatePanels) {
+              const entries = new Map()
+              const listeners = new Set()
+              const notify = () => {
+                for (const listener of listeners) {
+                  try { listener() } catch {}
+                }
+              }
+              window.__dshVersionUpdatePanels = {
+                register(id, entry) {
+                  if (!id || !entry || typeof entry.component !== 'function') return () => {}
+                  entries.set(id, { id, order: Number.isFinite(entry.order) ? entry.order : 50, ...entry })
+                  notify()
+                  return () => {
+                    entries.delete(id)
+                    notify()
+                  }
+                },
+                list() {
+                  return Array.from(entries.values()).sort((a, b) => (a.order - b.order) || String(a.id).localeCompare(String(b.id)))
+                },
+                getTotalAlerts() {
+                  let total = 0
+                  for (const entry of entries.values()) {
+                    if (typeof entry.getAlertCount === 'function') {
+                      try { total += Number(entry.getAlertCount()) || 0 } catch {}
+                    }
+                  }
+                  return total
+                },
+                notify,
+                subscribe(listener) {
+                  listeners.add(listener)
+                  return () => listeners.delete(listener)
+                },
+              }
+            }
+            disposers.push(window.__dshVersionUpdatePanels.register('plugin-center', {
+              order: 10,
+              slot: 'main',
+              component: PluginCenterSection,
+              getAlertCount: () => countAlerts(store.get()),
+            }))
+            disposers.push(window.__dshVersionUpdatePanels.register('plugin-center-extensions', {
+              order: 10,
+              slot: 'advanced',
+              component: BuiltinExtensionsSection,
+              getAlertCount: () => 0,
+            }))
+          } else {
+            disposers.push(ctx.slots.inject('settings.section', () =>
+              ctx.slots.register({
+                name: 'settings.section',
+                id: 'plugin-center',
+                order: 85,
+                label: () => '扩展与插件',
+              }, PluginCenterSection)
+            ))
+            disposers.push(ctx.slots.inject('settings.section.icon', () =>
+              ctx.slots.register({
+                name: 'settings.section.icon',
+                id: 'plugin-center',
+              }, PluginCenterIcon)
+            ))
+          }
 
           return () => {
             for (const dispose of disposers.reverse()) {

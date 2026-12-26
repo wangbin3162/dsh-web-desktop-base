@@ -118,6 +118,21 @@ test('generatePluginsIndex creates format-2 index.json sorted by kind then id', 
     files: ['index.js'],
     desktop: {
       kind: 'extension',
+      hotUpdate: true,
+      required: false,
+      requires: {},
+      minDesktopVersion: '0.1.0',
+    },
+  })
+
+  writeMockPlugin(rootDir, 'extensions', 'recycle', {
+    name: '@local/recycle',
+    version: '0.1.0',
+    type: 'module',
+    description: 'Built-in non-hot-update extension',
+    files: ['index.js'],
+    desktop: {
+      kind: 'extension',
       required: false,
       requires: {},
       minDesktopVersion: '0.1.0',
@@ -202,7 +217,7 @@ test('generatePluginsIndex creates format-2 index.json sorted by kind then id', 
   ])
 })
 
-test('packAllPlugins packs every extension and business plugin', (t) => {
+test('packAllPlugins packs only hot-updatable plugins by default', (t) => {
   const rootDir = makeTempRoot(t)
   const outDir = path.join(rootDir, 'dist', 'plugins')
   const baseUrl = 'https://example.com/releases/plugins/'
@@ -214,6 +229,13 @@ test('packAllPlugins packs every extension and business plugin', (t) => {
     files: ['index.js'],
     desktop: { kind: 'extension' },
   })
+  writeMockPlugin(rootDir, 'extensions', 'hotext', {
+    name: '@local/hotext',
+    version: '0.3.0',
+    type: 'module',
+    files: ['index.js'],
+    desktop: { kind: 'extension', hotUpdate: true },
+  })
   writeMockPlugin(rootDir, 'business', 'salesdesk', {
     name: '@local/salesdesk',
     version: '0.2.0',
@@ -223,7 +245,8 @@ test('packAllPlugins packs every extension and business plugin', (t) => {
   })
 
   const results = packAllPlugins({ rootDir, baseUrl, outDir, skipBuild: true })
-  assert.deepEqual(results.map((r) => `${r.id}@${r.version}`), ['recycle@0.1.0', 'salesdesk@0.2.0'])
-  assert.equal(existsSync(path.join(outDir, 'recycle-0.1.0.zip')), true)
+  assert.deepEqual(results.map((r) => `${r.id}@${r.version}`), ['hotext@0.3.0', 'salesdesk@0.2.0'])
+  assert.equal(existsSync(path.join(outDir, 'recycle-0.1.0.zip')), false)
+  assert.equal(existsSync(path.join(outDir, 'hotext-0.3.0.zip')), true)
   assert.equal(existsSync(path.join(outDir, 'salesdesk-0.2.0.zip')), true)
 })

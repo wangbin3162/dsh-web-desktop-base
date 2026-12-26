@@ -307,7 +307,7 @@ async function fetchWithTimeout(fetchFn, url, timeoutMs) {
 }
 
 /**
- * Create a multi-plugin hot updater manager with zero Electron/business dependencies.
+ * Create a multi-plugin hot updater manager with zero Electron/SalesDesk dependencies.
  */
 export function createPluginCenterUpdater({
   indexUrl = '',
@@ -354,11 +354,16 @@ export function createPluginCenterUpdater({
     const { builtins, activeMap } = loadLocalPlugins()
     const plugins = builtins.map((builtin) => {
       const active = activeMap[builtin.id]
-      const remote = remoteState.get(builtin.id) || {}
+      const activeManifest = active?.dir && active.dir !== builtin.dir ? readPluginManifest(active.dir) : null
+      const localName = activeManifest?.displayName || builtin.displayName || null
+      const localDesc = activeManifest?.description || builtin.description || ''
+      const hotUpdate = Boolean(builtin.hotUpdate)
+      const remote = hotUpdate ? (remoteState.get(builtin.id) || {}) : {}
       const activeVersion = active?.version || builtin.version
-      const pendingRestartVersion = remote.pendingRestartVersion || null
-      const latestVersion = remote.latestVersion || null
+      const pendingRestartVersion = hotUpdate ? (remote.pendingRestartVersion || null) : null
+      const latestVersion = hotUpdate ? (remote.latestVersion || null) : null
       const updateAvailable = Boolean(
+        hotUpdate &&
         latestVersion &&
         !pendingRestartVersion &&
         isNewerVersion(latestVersion, activeVersion)
@@ -366,9 +371,10 @@ export function createPluginCenterUpdater({
       return {
         id: builtin.id,
         packageName: builtin.packageName,
-        name: remote.name || builtin.id,
+        name: localName || remote.name || builtin.id,
         kind: builtin.kind,
-        description: remote.description || builtin.description || '',
+        hotUpdate,
+        description: localDesc || remote.description || '',
         required: Boolean(builtin.required),
         requires: isPlainObject(builtin.requires) ? { ...builtin.requires } : {},
         minDesktopVersion: remote.minDesktopVersion ?? builtin.minDesktopVersion ?? null,
@@ -377,18 +383,18 @@ export function createPluginCenterUpdater({
         activeSource: active?.source || 'builtin',
         latestVersion,
         updateAvailable,
-        blockedReason: remote.blockedReason || null,
+        blockedReason: hotUpdate ? (remote.blockedReason || null) : null,
         pendingRestartVersion,
-        downloading: Boolean(remote.downloading),
-        error: remote.error || null,
-        notes: remote.notes || '',
+        downloading: hotUpdate ? Boolean(remote.downloading) : false,
+        error: hotUpdate ? (remote.error || null) : null,
+        notes: hotUpdate ? (remote.notes || '') : '',
       }
     })
 
     const updateCount = plugins.filter(
-      (p) => p.updateAvailable && !p.blockedReason && !p.pendingRestartVersion
+      (p) => p.hotUpdate && p.updateAvailable && !p.blockedReason && !p.pendingRestartVersion
     ).length
-    const pendingRestartCount = plugins.filter((p) => Boolean(p.pendingRestartVersion)).length
+    const pendingRestartCount = plugins.filter((p) => p.hotUpdate && Boolean(p.pendingRestartVersion)).length
 
     return {
       checking,
@@ -448,7 +454,8 @@ export function createPluginCenterUpdater({
       }
 
       const { builtins, activeMap } = loadLocalPlugins()
-      const builtinById = new Map(builtins.map((b) => [b.id, b]))
+      const hotUpdatableBuiltins = builtins.filter((b) => b.hotUpdate === true)
+      const builtinById = new Map(hotUpdatableBuiltins.map((b) => [b.id, b]))
       const installedVersions = buildInstalledVersionsMap(activeMap)
 
       const matchedEntries = indexJson.plugins.filter(
@@ -526,6 +533,9 @@ export function createPluginCenterUpdater({
     const builtin = builtins.find((b) => b.id === id)
     if (!builtin) {
       return { ok: false, id, error: `未找到本地内置插件: ${id}` }
+    }
+    if (!builtin.hotUpdate) {
+      return { ok: false, id, error: `内置扩展 ${id} 随桌面端安装包一起更新，不支持单独热更新` }
     }
     const remote = remoteState.get(id)
     if (!remote || !remote.latestVersion || !remote.downloadUrl || !remote.sha256) {
@@ -608,7 +618,7 @@ export function createPluginCenterUpdater({
   async function installAll() {
     const status = buildStatus()
     const targets = status.plugins.filter(
-      (p) => p.updateAvailable && !p.blockedReason && !p.pendingRestartVersion
+      (p) => p.hotUpdate && p.updateAvailable && !p.blockedReason && !p.pendingRestartVersion
     )
     const installed = []
     const failed = []

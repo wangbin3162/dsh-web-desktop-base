@@ -1,5 +1,6 @@
 {
   "name": "@local/recycle",
+  "displayName": "会话回收站",
   "version": "0.1.0",
   "private": true,
   "type": "module",
